@@ -1,0 +1,8 @@
+
+.env
+/jobs.db
+/jobs.db-*
+
+./build
+.kotlin
+.gradle
