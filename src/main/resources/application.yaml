@@ -1,0 +1,12 @@
+ktor:
+  deployment:
+    port: 8080
+  application:
+    modules:
+      - nb.api.RoutingKt.module
+
+auth:
+  apiKey: "$?API_KEY"
+
+jobs:
+  databasePath: "$JOBS_DATABASE_PATH:jobs.db"

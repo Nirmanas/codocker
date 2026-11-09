@@ -3,6 +3,8 @@
 /jobs.db
 /jobs.db-*
 
-./build
+build/
 .kotlin
 .gradle
+/.idea/
+*.iml

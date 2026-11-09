@@ -1,0 +1,78 @@
+package nb.api
+
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.serialization.kotlinx.json.json
+import io.ktor.server.application.*
+import io.ktor.server.auth.Authentication
+import io.ktor.server.auth.UserIdPrincipal
+import io.ktor.server.auth.authenticate
+import io.ktor.server.auth.bearer
+import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.server.request.*
+import io.ktor.server.response.*
+import io.ktor.server.routing.*
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.nio.file.Path
+import java.security.MessageDigest
+
+val apiVer = 1
+
+fun Application.module() {
+    val expectedToken = requireNotNull(
+        environment.config.propertyOrNull("auth.apiKey")?.getString()?.takeIf { it.isNotBlank() }
+    ) { "Set API_KEY before starting the server" }.encodeToByteArray()
+    val databasePath = Path.of(environment.config.property("jobs.databasePath").getString())
+    val jobs = JobStore(databasePath)
+    install(ContentNegotiation) { json() }
+    install(Authentication) {
+        bearer {
+            realm = "agents"
+            authenticate { credential ->
+                if (MessageDigest.isEqual(expectedToken, credential.token.encodeToByteArray())) {
+                    UserIdPrincipal("api-client")
+                } else {
+                    null
+                }
+            }
+        }
+    }
+    routing {
+        route("/api") {
+            get {
+                call.respondText { "API v. $apiVer" }
+            }
+            authenticate {
+                agentRoutes(jobs)
+            }
+        }
+    }
+}
+
+private fun Route.agentRoutes(jobs: JobStore) {
+    route("/agents/jobs") {
+        post {
+            val payload = call.receive<JsonObject>()
+            val id = jobs.enqueue(payload)
+            call.response.header(HttpHeaders.Location, "${call.request.path().trimEnd('/')}/$id")
+            call.respond(HttpStatusCode.Accepted, buildJsonObject { put("id", id) })
+        }
+
+        get("/{id}") {
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+            val job = call.pathParameters["id"]?.let { jobs.find(it) }
+            if (job == null) {
+                call.respond(HttpStatusCode.NotFound)
+                return@get
+            }
+
+            call.respond(buildJsonObject {
+                put("id", job.id)
+                put("status", job.status)
+                put("createdAt", job.createdAt)
+            })
+        }
+    }
+}
