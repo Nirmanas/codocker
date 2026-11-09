@@ -1,9 +1,11 @@
 [versions]
+bouncycastle = "1.86"
 kotlin = "2.4.20"
 logback = "1.6.3"
 sqlite-jdbc = "3.53.4.0"
 
 [libraries]
+bouncycastle-provider = { module = "org.bouncycastle:bcprov-jdk18on", version.ref = "bouncycastle" }
 logback-classic = { module = "ch.qos.logback:logback-classic", version.ref = "logback" }
 sqlite-jdbc = { module = "org.xerial:sqlite-jdbc", version.ref = "sqlite-jdbc" }
 

@@ -41,7 +41,7 @@ class ServerTest {
                 assertEquals(HttpStatusCode.Unauthorized, unauthorized.status)
                 assertTrue(unauthorized.headers[HttpHeaders.WWWAuthenticate]?.startsWith("Bearer ") == true)
                 assertEquals(HttpStatusCode.Unauthorized, client.post("/api/agents/jobs") {
-                    bearerAuth("wrong-token")
+                    bearerAuth("test-api-keZ")
                 }.status)
 
                 val invalid = client.post("/api/agents/jobs") {

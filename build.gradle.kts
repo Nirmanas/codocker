@@ -20,6 +20,7 @@ dependencies {
     implementation(ktorLibs.server.netty)
     implementation(ktorLibs.server.contentNegotiation)
     implementation(ktorLibs.serialization.kotlinx.json)
+    implementation(libs.bouncycastle.provider)
     implementation(libs.logback.classic)
     implementation(libs.sqlite.jdbc)
 

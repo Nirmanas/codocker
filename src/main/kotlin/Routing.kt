@@ -15,6 +15,7 @@ import io.ktor.server.routing.*
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import org.bouncycastle.util.Arrays.constantTimeAreEqual
 import java.nio.file.Path
 import java.security.MessageDigest
 
@@ -23,7 +24,8 @@ val apiVer = 1
 fun Application.module() {
     val expectedToken = requireNotNull(
         environment.config.propertyOrNull("auth.apiKey")?.getString()?.takeIf { it.isNotBlank() }
-    ) { "Set API_KEY before starting the server" }.encodeToByteArray()
+    ) { "Set API_KEY before starting the server" }
+    val expectedTokenDigest = tokenDigest(expectedToken)
     val databasePath = Path.of(environment.config.property("jobs.databasePath").getString())
     val jobs = JobStore(databasePath)
     install(ContentNegotiation) { json() }
@@ -31,7 +33,7 @@ fun Application.module() {
         bearer {
             realm = "agents"
             authenticate { credential ->
-                if (MessageDigest.isEqual(expectedToken, credential.token.encodeToByteArray())) {
+                if (constantTimeAreEqual(expectedTokenDigest, tokenDigest(credential.token))) {
                     UserIdPrincipal("api-client")
                 } else {
                     null
@@ -50,6 +52,10 @@ fun Application.module() {
         }
     }
 }
+
+// Compare fixed-length digests even when the supplied token has a different length.
+private fun tokenDigest(token: String): ByteArray =
+    MessageDigest.getInstance("SHA-256").digest(token.encodeToByteArray())
 
 private fun Route.agentRoutes(jobs: JobStore) {
     route("/agents/jobs") {
