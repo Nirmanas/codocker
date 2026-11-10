@@ -39,6 +39,25 @@ If the server starts successfully, you'll see the following output:
 2024-12-04 14:32:45.682 [main] INFO  Application - Responding at http://0.0.0.0:8080
 ```
 
+## Docker Compose
+
+Set `API_KEY` in `.env` or in your shell before starting the service.
+
+```sh
+docker compose up --build -d
+```
+
+The API listens at `http://127.0.0.1:8080`. To authenticate Codex for jobs, set `CODEX_API_KEY` in `.env` before starting Compose or sign in once using the following command.
+
+```sh
+docker compose run --rm agents codex login --device-auth
+```
+
+- `app-data` stores the SQLite database, job workspaces, results, and logs.
+- `codex-data` stores Codex credentials, configuration, and sessions.
+
+The container runs as a non-root user with Linux capabilities dropped. Compose relaxes Docker's default seccomp and AppArmor profiles so Codex can create its own workspace sandbox with bubblewrap. The Linux host must allow unprivileged user namespaces.
+
 ## Job queue
 
 The server creates a SQLite `jobs` table on startup. It uses `jobs.db` in the working directory by default. Set `JOBS_DATABASE_PATH` to use a different database file.
@@ -47,3 +66,9 @@ Both job endpoints require `Authorization: Bearer <API_KEY>`. Missing or invalid
 
 - `POST /api/agents/jobs` accepts a JSON object, stores it with status `queued`, and returns `202 Accepted` with an `id` and a `Location` header.
 - `GET /api/agents/jobs/{id}` returns the job's `id`, `status`, and `createdAt`. An unknown ID returns `404 Not Found`.
+
+A background worker starts one job at a time using `codex exec`. It passes the nonblank `prompt` string on standard input, or the entire JSON object when there is no nonblank string prompt. The job moves from `queued` to `running`, then to `succeeded` on exit code zero or `failed` if execution fails. Queued jobs are picked up when the server starts. An abrupt server exit can leave its current job in `running`.
+
+Install and authenticate the Codex CLI for the account running the server. The worker uses `codex` from the server's executable search path by default. Set `CODEX_EXECUTABLE` to the full path of the native executable to override it. See [Codex non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode).
+
+The worker creates `job-workspaces` next to the database by default. Set `JOBS_WORKSPACE_ROOT` to place it elsewhere. Each job runs with workspace write permissions in `<root>/<id>/workspace`. Its standard output is saved to `<root>/<id>/result.txt` and its diagnostics to `<root>/<id>/codex.log`.

@@ -14,19 +14,21 @@ import io.ktor.server.config.MapApplicationConfig
 import io.ktor.server.config.mergeWith
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.nio.file.Path
 import kotlin.io.path.createTempDirectory
-import kotlin.io.path.deleteIfExists
+import kotlin.io.path.isDirectory
 import kotlin.test.*
 
 class ServerTest {
     private val apiKey = "test-api-key"
 
     @Test
-    fun `queued job can be polled after restart`() {
+    fun `job failure can be polled after restart`() {
         val directory = createTempDirectory()
         val database = directory.resolve("jobs.db")
         lateinit var jobUrl: String
@@ -61,6 +63,17 @@ class ServerTest {
                 jobId = assertNotNull(body["id"]).jsonPrimitive.content
                 jobUrl = assertNotNull(accepted.headers[HttpHeaders.Location])
                 assertEquals("/api/agents/jobs/$jobId", jobUrl)
+
+                withTimeout(10_000) {
+                    while (true) {
+                        val response = client.get(jobUrl) { bearerAuth(apiKey) }
+                        assertEquals(HttpStatusCode.OK, response.status)
+                        val job = Json.parseToJsonElement(response.bodyAsText()).jsonObject
+                        if (job["status"]?.jsonPrimitive?.content == "failed") break
+                        delay(50)
+                    }
+                }
+                assertTrue(directory.resolve("job-workspaces").resolve(jobId).resolve("workspace").isDirectory())
             }
 
             testApplication {
@@ -73,22 +86,25 @@ class ServerTest {
                 assertEquals(HttpStatusCode.OK, response.status)
                 val job = Json.parseToJsonElement(response.bodyAsText()).jsonObject
                 assertEquals(jobId, job["id"]?.jsonPrimitive?.content)
-                assertEquals("queued", job["status"]?.jsonPrimitive?.content)
+                assertEquals("failed", job["status"]?.jsonPrimitive?.content)
                 assertNotNull(job["createdAt"]?.jsonPrimitive?.content)
                 assertEquals(HttpStatusCode.NotFound, client.get("/api/agents/jobs/unknown") {
                     bearerAuth(apiKey)
                 }.status)
             }
         } finally {
-            database.deleteIfExists()
-            directory.deleteIfExists()
+            directory.toFile().deleteRecursively()
         }
     }
 
     private fun ApplicationTestBuilder.configureTestServer(database: Path) {
         environment {
             config = ApplicationConfig("application.yaml").mergeWith(
-                MapApplicationConfig("jobs.databasePath" to database.toString(), "auth.apiKey" to apiKey)
+                MapApplicationConfig(
+                    "jobs.databasePath" to database.toString(),
+                    "jobs.codexExecutable" to database.resolveSibling("missing-codex").toString(),
+                    "auth.apiKey" to apiKey,
+                )
             )
         }
     }

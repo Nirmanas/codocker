@@ -2,6 +2,7 @@
 .env
 /jobs.db
 /jobs.db-*
+/job-workspaces/
 
 build/
 .kotlin

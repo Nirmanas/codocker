@@ -10,3 +10,5 @@ auth:
 
 jobs:
   databasePath: "$JOBS_DATABASE_PATH:jobs.db"
+  workspaceRoot: "$?JOBS_WORKSPACE_ROOT"
+  codexExecutable: "$?CODEX_EXECUTABLE"

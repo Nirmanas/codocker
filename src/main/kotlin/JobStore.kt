@@ -10,6 +10,7 @@ import java.time.Instant
 import java.util.UUID
 
 internal data class Job(val id: String, val status: String, val createdAt: String)
+internal data class QueuedJob(val id: String, val payload: String)
 
 internal class JobStore(databasePath: Path) {
     private val dataSource = SQLiteDataSource(SQLiteConfig().apply { setBusyTimeout(5_000) }).apply {
@@ -44,6 +45,30 @@ internal class JobStore(databasePath: Path) {
             }
         }
         id
+    }
+
+    fun claimNext(): QueuedJob? = dataSource.connection.use { connection ->
+        connection.prepareStatement(
+            """
+            UPDATE jobs SET status = 'running'
+            WHERE id = (SELECT id FROM jobs WHERE status = 'queued' ORDER BY created_at, id LIMIT 1)
+            RETURNING id, payload
+            """.trimIndent()
+        ).use { statement ->
+            statement.executeQuery().use { rows ->
+                if (rows.next()) QueuedJob(rows.getString("id"), rows.getString("payload")) else null
+            }
+        }
+    }
+
+    fun finish(id: String, status: String) {
+        dataSource.connection.use { connection ->
+            connection.prepareStatement("UPDATE jobs SET status = ? WHERE id = ? AND status = 'running'").use { statement ->
+                statement.setString(1, status)
+                statement.setString(2, id)
+                statement.executeUpdate()
+            }
+        }
     }
 
     suspend fun find(id: String): Job? = withContext(Dispatchers.IO) {

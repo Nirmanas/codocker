@@ -1,0 +1,9 @@
+.env*
+.git
+.gradle
+.idea
+.kotlin
+*.iml
+build
+jobs.db*
+job-workspaces

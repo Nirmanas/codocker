@@ -12,6 +12,8 @@ import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -28,6 +30,9 @@ fun Application.module() {
     val expectedTokenDigest = tokenDigest(expectedToken)
     val databasePath = Path.of(environment.config.property("jobs.databasePath").getString())
     val jobs = JobStore(databasePath)
+    val workspaceRoot = environment.config.propertyOrNull("jobs.workspaceRoot")?.getString()?.let { Path.of(it) }
+        ?: databasePath.toAbsolutePath().resolveSibling("job-workspaces")
+    val codexExecutable = environment.config.propertyOrNull("jobs.codexExecutable")?.getString() ?: "codex"
     install(ContentNegotiation) { json() }
     install(Authentication) {
         bearer {
@@ -51,6 +56,7 @@ fun Application.module() {
             }
         }
     }
+    launch(Dispatchers.IO) { JobRunner(jobs, workspaceRoot.toAbsolutePath(), codexExecutable, log).run() }
 }
 
 // Compare fixed-length digests even when the supplied token has a different length.
