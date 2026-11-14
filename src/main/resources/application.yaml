@@ -8,6 +8,10 @@ ktor:
 auth:
   apiKey: "$?API_KEY"
 
+codex:
+  model: "gpt-6.1-sol"
+  model_reasoning_effort: "high"
+
 jobs:
   databasePath: "$JOBS_DATABASE_PATH:jobs.db"
   workspaceRoot: "$?JOBS_WORKSPACE_ROOT"
