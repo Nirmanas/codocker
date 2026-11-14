@@ -20,6 +20,8 @@ internal class JobRunner(
     private val workspaceRoot: Path,
     private val codexExecutable: String,
     private val log: Logger,
+    private val model: String,
+    private val reasoningEffort: String,
 ) {
     suspend fun run() {
         while (currentCoroutineContext().isActive) {
@@ -60,23 +62,17 @@ internal class JobRunner(
         }
     }
 
-    private suspend fun runCodex(job: QueuedJob): Int {
+    private suspend fun runCodex(job: QueuedJob, model: String?, reasoningEffort: String?): Int {
         val files = JobFiles(workspaceRoot, job.id)
         val payload = Json.parseToJsonElement(job.payload) as JsonObject
         val prompt = (payload["prompt"] as? JsonPrimitive)
             ?.takeIf { it.isString && it.content.isNotBlank() }?.content ?: job.payload
         val promptFile = files.createPromptFile()
-        val model = requireNotNull(
-            environment.config.propertyOrNull("codex.model")?.getString()?.takeIf { it.isNotBlank() }
-        ) { "Set codex.model before starting the server" }
-        val reasoningEffort = requireNotNull(
-            environment.config.propertyOrNull("codex.model_reasoning_effort")?.getString()?.takeIf { it.isNotBlank() }
-        ) { "Set codex.model_reasoning_effort before starting the server" }
         try {
             Files.writeString(promptFile, prompt)
             val process = ProcessBuilder(
                 codexExecutable, "--ask-for-approval", "never", "exec",
-                "--model", model, "-c", "model_reasoning_effort=\"${reasoningEffort}\"",
+                "--model", model ?: this.model, "-c", "model_reasoning_effort=\"${reasoningEffort ?: this.reasoningEffort}\"",
                 "--sandbox", "workspace-write", "--skip-git-repo-check", "-",
             ).directory(files.workspace.toFile())
                 .redirectInput(promptFile.toFile())

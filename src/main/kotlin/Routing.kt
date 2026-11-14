@@ -27,6 +27,12 @@ fun Application.module() {
     val expectedToken = requireNotNull(
         environment.config.propertyOrNull("auth.apiKey")?.getString()?.takeIf { it.isNotBlank() }
     ) { "Set API_KEY before starting the server" }
+    val model = requireNotNull(
+        environment.config.propertyOrNull("codex.model")?.getString()?.takeIf { it.isNotBlank() }
+    ) { "Set codex.model before starting the server" }
+    val reasoningEffort = requireNotNull(
+        environment.config.propertyOrNull("codex.model_reasoning_effort")?.getString()?.takeIf { it.isNotBlank() }
+    ) { "Set codex.model_reasoning_effort before starting the server" }
     val expectedTokenDigest = tokenDigest(expectedToken)
     val databasePath = Path.of(environment.config.property("jobs.databasePath").getString())
     val jobs = JobStore(databasePath)
@@ -58,7 +64,7 @@ fun Application.module() {
         }
     }
     launch(Dispatchers.IO) {
-        JobRunner(jobs, workspaceRoot.toAbsolutePath(), codexExecutable, log).run()
+        JobRunner(jobs, workspaceRoot.toAbsolutePath(), codexExecutable, log, model, reasoningEffort).run()
     }
 }
 
