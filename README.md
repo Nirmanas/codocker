@@ -58,6 +58,17 @@ docker compose run --rm agents codex login --device-auth
 
 The container runs as a non-root user with Linux capabilities dropped. Compose relaxes Docker's default seccomp and AppArmor profiles so Codex can create its own workspace sandbox with bubblewrap. The Linux host must allow unprivileged user namespaces.
 
+## Codex device login
+
+Both login endpoints require `Authorization: Bearer <API_KEY>`.
+
+- `GET /api/codex/login` starts a background `codex login --device-auth` attempt and returns `202 Accepted` immediately. Repeated requests reuse an active or successful attempt.
+- `GET /api/codex/login/status` returns `status`, `active`, `authorized`, `loginLink`, and `output`. Poll this endpoint to get the browser link and one-time code in `output`, then finish signing in in your browser. Failed attempts also return an `error` and, when available, an `exitCode`.
+
+The status is `idle` before an attempt, `pending` while it runs, and `succeeded` or `failed` after it exits. `authorized` describes this attempt's result; it does not check credentials from previous server runs. A failed attempt can be retried by calling the login endpoint again.
+
+Closing the HTTP request does not stop login. Keep the server/container running until login succeeds. Attempt status is held in memory; the Codex CLI saves credentials in its usual location (the `codex-data` volume in Compose). The manager uses the same `CODEX_EXECUTABLE` setting as the job worker and stops any active login process when the application shuts down.
+
 ## Job queue
 
 The server creates a SQLite `jobs` table on startup. It uses `jobs.db` in the working directory by default. Set `JOBS_DATABASE_PATH` to use a different database file.

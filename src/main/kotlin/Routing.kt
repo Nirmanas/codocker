@@ -33,6 +33,7 @@ fun Application.module() {
     val workspaceRoot = environment.config.propertyOrNull("jobs.workspaceRoot")?.getString()?.let { Path.of(it) }
         ?: databasePath.toAbsolutePath().resolveSibling("job-workspaces")
     val codexExecutable = environment.config.propertyOrNull("jobs.codexExecutable")?.getString() ?: "codex"
+    val loginManager = LoginManager(this, codexExecutable)
     install(ContentNegotiation) { json() }
     install(Authentication) {
         bearer {
@@ -52,18 +53,32 @@ fun Application.module() {
                 call.respondText { "API v. $apiVer" }
             }
             authenticate {
-                agentRoutes(jobs)
+                agentRoutes(jobs, loginManager)
             }
         }
     }
-    launch(Dispatchers.IO) { JobRunner(jobs, workspaceRoot.toAbsolutePath(), codexExecutable, log).run() }
+    launch(Dispatchers.IO) {
+        JobRunner(jobs, workspaceRoot.toAbsolutePath(), codexExecutable, log).run()
+    }
 }
 
 // Compare fixed-length digests even when the supplied token has a different length.
 private fun tokenDigest(token: String): ByteArray =
     MessageDigest.getInstance("SHA-256").digest(token.encodeToByteArray())
 
-private fun Route.agentRoutes(jobs: JobStore) {
+private fun Route.agentRoutes(jobs: JobStore, loginManager: LoginManager) {
+    route("/codex/login") {
+        get {
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+            call.response.header(HttpHeaders.Location, "${call.request.path().trimEnd('/')}/status")
+            val status = loginManager.login()
+            call.respond(if (status.active) HttpStatusCode.Accepted else HttpStatusCode.OK, status.toJson())
+        }
+        get("/status") {
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+            call.respond(loginManager.getStatus().toJson())
+        }
+    }
     route("/agents/jobs") {
         post {
             val payload = call.receive<JsonObject>()
@@ -87,4 +102,14 @@ private fun Route.agentRoutes(jobs: JobStore) {
             })
         }
     }
+}
+
+private fun LoginStatus.toJson() = buildJsonObject {
+    put("status", status)
+    put("active", active)
+    put("authorized", authorized)
+    put("loginLink", loginLink)
+    put("output", output)
+    exitCode?.let { put("exitCode", it) }
+    error?.let { put("error", it) }
 }
