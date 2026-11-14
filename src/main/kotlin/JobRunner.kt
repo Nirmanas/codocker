@@ -62,7 +62,7 @@ internal class JobRunner(
         }
     }
 
-    private suspend fun runCodex(job: QueuedJob, model: String?, reasoningEffort: String?): Int {
+    private suspend fun runCodex(job: QueuedJob, model: String? = this.model, reasoningEffort: String? = this.reasoningEffort): Int {
         val files = JobFiles(workspaceRoot, job.id)
         val payload = Json.parseToJsonElement(job.payload) as JsonObject
         val prompt = (payload["prompt"] as? JsonPrimitive)
@@ -72,7 +72,7 @@ internal class JobRunner(
             Files.writeString(promptFile, prompt)
             val process = ProcessBuilder(
                 codexExecutable, "--ask-for-approval", "never", "exec",
-                "--model", model ?: this.model, "-c", "model_reasoning_effort=\"${reasoningEffort ?: this.reasoningEffort}\"",
+                "--model", model, "-c", "model_reasoning_effort=\"${reasoningEffort}\"",
                 "--sandbox", "workspace-write", "--skip-git-repo-check", "-",
             ).directory(files.workspace.toFile())
                 .redirectInput(promptFile.toFile())
