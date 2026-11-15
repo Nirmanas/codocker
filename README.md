@@ -55,8 +55,29 @@ docker compose run --rm agents codex login --device-auth
 
 - `app-data` stores the SQLite database, job workspaces, results, and logs.
 - `codex-data` stores Codex credentials, configuration, and sessions.
+- `github-data` stores GitHub CLI credentials and configuration.
 
 The container runs as a non-root user with Linux capabilities dropped. Compose relaxes Docker's default seccomp and AppArmor profiles so Codex can create its own workspace sandbox with bubblewrap. The Linux host must allow unprivileged user namespaces.
+
+## GitHub login
+
+The image includes GitHub CLI (`gh`) and configures Git to use it for HTTPS authentication to GitHub. After rebuilding and starting the service, sign in once:
+
+```sh
+docker compose up --build -d
+docker compose exec agents gh auth login --hostname github.com --git-protocol https --web --insecure-storage
+```
+
+Follow the terminal prompts, then open the displayed link in your browser and enter the one-time code. Complete authorization in the browser and wait for the command to finish. This uses GitHub CLI's [browser login flow](https://cli.github.com/manual/gh_auth_login).
+
+Credentials are stored as a plain text token in the `github-data` volume at `/home/agents/.config/gh`, which is set through [`GH_CONFIG_DIR`](https://cli.github.com/manual/gh_help_environment). Keep this volume private. The login survives container restarts, rebuilds, and recreation as long as the volume is retained. Jobs running as the `agents` user share this login when using `gh` or Git with HTTPS GitHub URLs.
+
+Check or remove the login with:
+
+```sh
+docker compose exec agents gh auth status --hostname github.com
+docker compose exec agents gh auth logout --hostname github.com
+```
 
 ## Codex device login
 
