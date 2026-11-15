@@ -1,4 +1,4 @@
-package nb.api
+package nb.api.jobs
 
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -64,7 +64,7 @@ internal class JobRunner(
 
     private suspend fun runCodex(job: QueuedJob, model: String? = this.model, reasoningEffort: String? = this.reasoningEffort): Int {
         val files = JobFiles(workspaceRoot, job.id)
-        val payload = Json.parseToJsonElement(job.payload) as JsonObject
+        val payload = Json.Default.parseToJsonElement(job.payload) as JsonObject
         val prompt = (payload["prompt"] as? JsonPrimitive)
             ?.takeIf { it.isString && it.content.isNotBlank() }?.content ?: job.payload
         val promptFile = files.createPromptFile()

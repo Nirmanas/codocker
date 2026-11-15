@@ -1,4 +1,4 @@
-package nb.api
+package nb.api.jobs
 
 import java.nio.file.Files
 import java.nio.file.Path

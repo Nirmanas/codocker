@@ -17,6 +17,8 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import nb.api.jobs.JobRunner
+import nb.api.jobs.JobStore
 import org.bouncycastle.util.Arrays.constantTimeAreEqual
 import java.nio.file.Path
 import java.security.MessageDigest

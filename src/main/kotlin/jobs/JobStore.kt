@@ -1,4 +1,4 @@
-package nb.api
+package nb.api.jobs
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext

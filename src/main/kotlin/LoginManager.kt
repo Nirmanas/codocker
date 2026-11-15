@@ -3,11 +3,9 @@ package nb.api
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runInterruptible
-import kotlinx.coroutines.withContext
+import nb.api.processes.Clone
+import nb.api.processes.Processor
 
 internal data class LoginStatus(
     val status: String = "idle",
@@ -17,14 +15,31 @@ internal data class LoginStatus(
     val output: String = "",
     val exitCode: Int? = null,
     val error: String? = null,
-)
+) : Clone<LoginStatus> {
+    override fun copy(item: String): LoginStatus {
+        val output = ANSI_ESCAPE.replace(output + item, "").takeLast(MAX_OUTPUT_LENGTH)
+        return copy(
+            output = output,
+            loginLink = LOGIN_URL.find(output)?.value?.trimEnd('.', ',', ')') ?: loginLink,
+        )
+    }
+
+    private companion object {
+        const val MAX_OUTPUT_LENGTH = 32_768
+        val ANSI_ESCAPE = Regex("\u001B\\[[0-?]*[ -/]*[@-~]")
+        val LOGIN_URL = Regex("https?://[^\\s\\u001B]+")
+    }
+}
 
 internal class LoginManager(
     private val scope: CoroutineScope,
     private val codexExecutable: String,
 ) {
     private val lock = Any()
-    private var state = LoginStatus()
+    private val processor = Processor(LoginStatus())
+    private var state: LoginStatus
+        get() = processor.state
+        set(value) { processor.state = value }
 
     fun login(): LoginStatus = synchronized(lock) {
         if (state.active || state.authorized) return@synchronized state
@@ -39,7 +54,11 @@ internal class LoginManager(
                         active = false,
                         authorized = exitCode == 0,
                         exitCode = exitCode,
-                        error = if (exitCode == 0) null else "Codex login exited with code $exitCode",
+                        error = when (exitCode) {
+                            0 -> null
+                            null -> "Codex login timed out after $LOGIN_TIMEOUT_MINUTES minutes"
+                            else -> "Codex login exited with code $exitCode"
+                        },
                     )
                 }
             } catch (error: CancellationException) {
@@ -56,49 +75,14 @@ internal class LoginManager(
 
     fun getStatus(): LoginStatus = synchronized(lock) { state }
 
-    private suspend fun runLogin(): Int = coroutineScope {
-        val process = ProcessBuilder(codexExecutable, "login", "--device-auth")
+    private suspend fun runLogin(): Int? = processor.processStatus(
+        ProcessBuilder(codexExecutable, "login", "--device-auth")
             .redirectErrorStream(true)
-            .apply { environment().remove("API_KEY") }
-            .start()
-
-        try {
-            process.outputStream.close()
-            val reader = launch(Dispatchers.IO) {
-                process.inputStream.bufferedReader(Charsets.UTF_8).use { input ->
-                    val buffer = CharArray(1024)
-                    while (true) {
-                        val count = input.read(buffer)
-                        if (count == -1) break
-                        appendOutput(String(buffer, 0, count))
-                    }
-                }
-            }
-            val exitCode = runInterruptible(Dispatchers.IO) { process.waitFor() }
-            reader.join()
-            exitCode
-        } finally {
-            // Stop the process before waiting for the output reader during cancellation.
-            withContext(NonCancellable + Dispatchers.IO) {
-                if (process.isAlive) {
-                    process.descendants().use { children -> children.forEach { it.destroyForcibly() } }
-                    process.destroyForcibly().waitFor()
-                }
-            }
-        }
-    }
-
-    private fun appendOutput(chunk: String) = synchronized(lock) {
-        val output = ANSI_ESCAPE.replace(state.output + chunk, "").takeLast(MAX_OUTPUT_LENGTH)
-        state = state.copy(
-            output = output,
-            loginLink = LOGIN_URL.find(output)?.value?.trimEnd('.', ',', ')') ?: state.loginLink,
-        )
-    }
+            .apply { environment().remove("API_KEY") },
+        LOGIN_TIMEOUT_MINUTES,
+    )
 
     private companion object {
-        const val MAX_OUTPUT_LENGTH = 32_768
-        val ANSI_ESCAPE = Regex("\u001B\\[[0-?]*[ -/]*[@-~]")
-        val LOGIN_URL = Regex("https?://[^\\s\\u001B]+")
+        const val LOGIN_TIMEOUT_MINUTES = 15
     }
 }
