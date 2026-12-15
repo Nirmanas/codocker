@@ -70,6 +70,8 @@ DISCORD_CHANNEL_ID=
 DISCORD_BOT_TOKEN=
 ```
 
+When both settings are present, each queued job asks Codex to produce a Discord message as its final JSON response. The worker sends the response's `content` and `embeds` directly to the channel. If Codex produces no usable Discord message, the worker posts a short job-status update. The original response stays in `result.txt`, and delivery errors are logged independently of the job status. See [the agent instructions](AGENTS.md#discord-job-output) for the response format.
+
 Call `sendMessage` from a coroutine. Put a URL directly in the message or set an embed's `url` to make its title clickable.
 
 ```kotlin
