@@ -7,6 +7,8 @@ services:
     environment:
       API_KEY: "${API_KEY:?Set API_KEY in .env or your environment}"
       CODEX_API_KEY:
+      DISCORD_CHANNEL_ID: "${DISCORD_CHANNEL_ID:-}"
+      DISCORD_BOT_TOKEN: "${DISCORD_BOT_TOKEN:-}"
       JOBS_DATABASE_PATH: /var/lib/agents/jobs.db
       JOBS_WORKSPACE_ROOT: /var/lib/agents/job-workspaces
     volumes:

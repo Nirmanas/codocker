@@ -78,7 +78,10 @@ internal class JobRunner(
                 .redirectInput(promptFile.toFile())
                 .redirectOutput(files.resultFile.toFile())
                 .redirectError(files.logFile.toFile())
-                .apply { environment().remove("API_KEY") }
+                .apply {
+                    environment().remove("API_KEY")
+                    environment().remove("DISCORD_BOT_TOKEN")
+                }
                 .start()
 
             try {

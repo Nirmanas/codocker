@@ -78,7 +78,10 @@ internal class LoginManager(
     private suspend fun runLogin(): Int? = processor.processStatus(
         ProcessBuilder(codexExecutable, "login", "--device-auth")
             .redirectErrorStream(true)
-            .apply { environment().remove("API_KEY") },
+            .apply {
+                environment().remove("API_KEY")
+                environment().remove("DISCORD_BOT_TOKEN")
+            },
         LOGIN_TIMEOUT_MINUTES,
     )
 

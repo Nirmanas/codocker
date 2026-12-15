@@ -59,6 +59,40 @@ docker compose run --rm agents codex login --device-auth
 
 The container runs as a non-root user with Linux capabilities dropped. Compose relaxes Docker's default seccomp and AppArmor profiles so Codex can create its own workspace sandbox with bubblewrap. The Linux host must allow unprivileged user namespaces.
 
+## Discord notifications
+
+Install your bot in the Discord server and give it **View Channel**, **Send Messages**, and **Embed Links** in the target channel. Copy the channel ID with Discord's Developer Mode enabled and get the bot token from the **Bot** page in the [Discord Developer Portal](https://discord.com/developers/applications).
+
+Set these values in your local `.env` for Docker Compose. For `./gradlew run`, set the same variables in your shell before starting the server. The bot token is the credential for posting messages.
+
+```dotenv
+DISCORD_CHANNEL_ID=
+DISCORD_BOT_TOKEN=
+```
+
+Call `sendMessage` from a coroutine. Put a URL directly in the message or set an embed's `url` to make its title clickable.
+
+```kotlin
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import nb.api.services.DiscordService
+
+suspend fun notifyBuild() {
+    val discord = DiscordService()
+    discord.sendMessage("Build complete: https://example.com/builds/42")
+    discord.sendMessage(
+        message = "A new build is ready.",
+        embeds = listOf(buildJsonObject {
+            put("title", "Build #42")
+            put("url", "https://example.com/builds/42")
+            put("description", "All checks passed.")
+        }),
+    )
+}
+```
+
+Pass `embeds` alone to send an embed-only message. Discord API errors surface as `IOException` with the HTTP status. See the [Discord message API](https://docs.discord.com/developers/resources/message#create-message) for embed fields and limits.
+
 ## GitHub login
 
 The image includes GitHub CLI (`gh`) and configures Git to use it for HTTPS authentication to GitHub. After rebuilding and starting the service, sign in once:
