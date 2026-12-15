@@ -1,0 +1,65 @@
+package nb.api
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import nb.api.jobs.JobStore
+import java.time.Clock
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneOffset
+import kotlin.io.path.createTempDirectory
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+
+class DailyJobStoreTest {
+    @Test
+    fun `queues one run per due schedule across restarts and concurrent checks`() = runBlocking {
+        val directory = createTempDirectory()
+        try {
+            val database = directory.resolve("jobs.db")
+            val createdAt = Instant.parse("2026-01-01T10:00:00Z")
+            fun storeAt(time: Instant) = JobStore(database, Clock.fixed(time, ZoneOffset.UTC))
+
+            val jobs = storeAt(createdAt)
+            val payload = buildJsonObject { put("prompt", "Review the daily build") }
+            val schedule = jobs.enqueueDaily(payload)
+            val first = assertNotNull(jobs.claimNext())
+            assertEquals(schedule.jobId, first.id)
+            assertEquals(payload.toString(), first.payload)
+            jobs.finish(first.id, "succeeded")
+            assertEquals(createdAt.plus(Duration.ofDays(1)), schedule.nextRunAt)
+
+            val early = storeAt(schedule.nextRunAt.minusMillis(1))
+            early.enqueueDueDailyJobs()
+            assertNull(early.claimNext())
+
+            val restartedAt = createdAt.plus(Duration.ofDays(3)).plus(Duration.ofHours(5))
+            val restarted = storeAt(restartedAt)
+            val secondInstance = storeAt(restartedAt)
+            listOf(restarted, secondInstance).map { instance ->
+                async(Dispatchers.IO) { instance.enqueueDueDailyJobs() }
+            }.awaitAll()
+            val catchUp = assertNotNull(restarted.claimNext())
+            assertEquals(first.payload, catchUp.payload)
+            assertNotEquals(first.id, catchUp.id)
+            assertNull(restarted.claimNext())
+            restarted.finish(catchUp.id, "succeeded")
+
+            val nextSlot = storeAt(createdAt.plus(Duration.ofDays(4)))
+            repeat(2) { nextSlot.enqueueDueDailyJobs() }
+            val next = assertNotNull(nextSlot.claimNext())
+            assertEquals(first.payload, next.payload)
+            assertNotEquals(catchUp.id, next.id)
+            assertNull(nextSlot.claimNext())
+        } finally {
+            directory.toFile().deleteRecursively()
+        }
+    }
+}

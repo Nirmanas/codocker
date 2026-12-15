@@ -6,13 +6,18 @@ import kotlinx.serialization.json.JsonObject
 import org.sqlite.SQLiteConfig
 import org.sqlite.SQLiteDataSource
 import java.nio.file.Path
+import java.sql.Connection
+import java.sql.SQLException
+import java.time.Clock
+import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 
 internal data class Job(val id: String, val status: String, val createdAt: String)
 internal data class QueuedJob(val id: String, val payload: String)
+internal data class DailyJobSchedule(val id: String, val jobId: String, val nextRunAt: Instant)
 
-internal class JobStore(databasePath: Path) {
+internal class JobStore(databasePath: Path, private val clock: Clock = Clock.systemUTC()) {
     private val dataSource = SQLiteDataSource(SQLiteConfig().apply { setBusyTimeout(5_000) }).apply {
         url = "jdbc:sqlite:${databasePath.toAbsolutePath()}"
     }
@@ -30,21 +35,88 @@ internal class JobStore(databasePath: Path) {
                     )
                     """.trimIndent()
                 )
+                statement.executeUpdate(
+                    """
+                    CREATE TABLE IF NOT EXISTS daily_jobs (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        payload TEXT NOT NULL,
+                        next_run_at_ms INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                statement.executeUpdate("CREATE INDEX IF NOT EXISTS daily_jobs_next_run ON daily_jobs (next_run_at_ms)")
             }
         }
     }
 
     suspend fun enqueue(payload: JsonObject): String = withContext(Dispatchers.IO) {
-        val id = UUID.randomUUID().toString()
         dataSource.connection.use { connection ->
-            connection.prepareStatement("INSERT INTO jobs (id, payload, created_at) VALUES (?, ?, ?)").use { statement ->
-                statement.setString(1, id)
-                statement.setString(2, payload.toString())
-                statement.setString(3, Instant.now().toString())
+            connection.insertJob(payload.toString(), clock.instant())
+        }
+    }
+
+    suspend fun enqueueDaily(payload: JsonObject): DailyJobSchedule = withContext(Dispatchers.IO) {
+        val scheduleId = UUID.randomUUID().toString()
+        val serialized = payload.toString()
+        val now = clock.instant()
+        val nextRunAt = Instant.ofEpochMilli(now.toEpochMilli() + DAILY_INTERVAL_MS)
+        transaction { connection ->
+            connection.prepareStatement("INSERT INTO daily_jobs (id, payload, next_run_at_ms) VALUES (?, ?, ?)").use { statement ->
+                statement.setString(1, scheduleId)
+                statement.setString(2, serialized)
+                statement.setLong(3, nextRunAt.toEpochMilli())
                 statement.executeUpdate()
             }
+            DailyJobSchedule(scheduleId, connection.insertJob(serialized, now), nextRunAt)
         }
-        id
+    }
+
+    fun enqueueDueDailyJobs() {
+        val now = clock.instant()
+        val nowMillis = now.toEpochMilli()
+        transaction { connection ->
+            // Advance each due schedule to its first future slot and queue one run, even after downtime.
+            val payloads = connection.prepareStatement(
+                """
+                UPDATE daily_jobs
+                SET next_run_at_ms = next_run_at_ms + ((? - next_run_at_ms) / $DAILY_INTERVAL_MS + 1) * $DAILY_INTERVAL_MS
+                WHERE next_run_at_ms <= ?
+                RETURNING payload
+                """.trimIndent()
+            ).use { statement ->
+                statement.setLong(1, nowMillis)
+                statement.setLong(2, nowMillis)
+                statement.executeQuery().use { rows ->
+                    buildList { while (rows.next()) add(rows.getString("payload")) }
+                }
+            }
+            payloads.forEach { connection.insertJob(it, now) }
+        }
+    }
+
+    private fun Connection.insertJob(payload: String, createdAt: Instant): String {
+        val id = UUID.randomUUID().toString()
+        prepareStatement("INSERT INTO jobs (id, payload, created_at) VALUES (?, ?, ?)").use { statement ->
+            statement.setString(1, id)
+            statement.setString(2, payload)
+            statement.setString(3, createdAt.toString())
+            statement.executeUpdate()
+        }
+        return id
+    }
+
+    private fun <T> transaction(action: (Connection) -> T): T = dataSource.connection.use { connection ->
+        connection.autoCommit = false
+        try {
+            action(connection).also { connection.commit() }
+        } catch (error: Throwable) {
+            try {
+                connection.rollback()
+            } catch (rollbackError: SQLException) {
+                error.addSuppressed(rollbackError)
+            }
+            throw error
+        }
     }
 
     fun claimNext(): QueuedJob? = dataSource.connection.use { connection ->
@@ -81,5 +153,9 @@ internal class JobStore(databasePath: Path) {
                 }
             }
         }
+    }
+
+    private companion object {
+        val DAILY_INTERVAL_MS = Duration.ofDays(1).toMillis()
     }
 }

@@ -10,7 +10,7 @@ auth:
 
 codex:
   model: "gpt-6.1-sol"
-  model_reasoning_effort: "high"
+  model_reasoning_effort: "medium"
 
 jobs:
   databasePath: "$JOBS_DATABASE_PATH:jobs.db"

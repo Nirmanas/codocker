@@ -15,17 +15,100 @@ import io.ktor.server.config.mergeWith
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import nb.api.jobs.JobStore
 import java.nio.file.Path
+import java.time.Clock
+import java.time.Duration
+import java.time.Instant
+import java.time.temporal.ChronoUnit
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.isDirectory
+import kotlin.io.path.listDirectoryEntries
 import kotlin.test.*
 
 class ServerTest {
     private val apiKey = "test-api-key"
+
+    @Test
+    fun `daily endpoint schedules an immediate job and returns its status URL`() {
+        val directory = createTempDirectory()
+        try {
+            testApplication {
+                configureTestServer(directory.resolve("jobs.db"))
+                val endpoint = "/api/agents/jobs/daily"
+                assertEquals(HttpStatusCode.Unauthorized, client.post(endpoint).status)
+                val invalid = client.post(endpoint) {
+                    bearerAuth(apiKey)
+                    contentType(ContentType.Application.Json)
+                    setBody("[]")
+                }
+                assertEquals(HttpStatusCode.BadRequest, invalid.status)
+
+                val accepted = client.post(endpoint) {
+                    bearerAuth(apiKey)
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"prompt":"Review the daily build"}""")
+                }
+                assertEquals(HttpStatusCode.Accepted, accepted.status)
+                val schedule = Json.parseToJsonElement(accepted.bodyAsText()).jsonObject
+                assertTrue(schedule.getValue("scheduleId").jsonPrimitive.content.isNotBlank())
+                val jobId = schedule.getValue("jobId").jsonPrimitive.content
+                val jobUrl = assertNotNull(accepted.headers[HttpHeaders.Location])
+                assertEquals("/api/agents/jobs/$jobId", jobUrl)
+
+                val response = client.get(jobUrl) { bearerAuth(apiKey) }
+                assertEquals(HttpStatusCode.OK, response.status)
+                val job = Json.parseToJsonElement(response.bodyAsText()).jsonObject
+                val createdAt = Instant.parse(job.getValue("createdAt").jsonPrimitive.content)
+                val nextRunAt = Instant.parse(schedule.getValue("nextRunAt").jsonPrimitive.content)
+                assertEquals(createdAt.truncatedTo(ChronoUnit.MILLIS).plus(Duration.ofDays(1)), nextRunAt)
+            }
+        } finally {
+            directory.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `server runs an overdue daily job when it starts`() {
+        val directory = createTempDirectory()
+        val database = directory.resolve("jobs.db")
+        try {
+            val previousServer = JobStore(database, Clock.offset(Clock.systemUTC(), Duration.ofDays(-3)))
+            val firstJobId = runBlocking {
+                val schedule = previousServer.enqueueDaily(buildJsonObject { put("prompt", "Review the daily build") })
+                assertEquals(schedule.jobId, previousServer.claimNext()?.id)
+                previousServer.finish(schedule.jobId, "succeeded")
+                schedule.jobId
+            }
+
+            testApplication {
+                configureTestServer(database)
+                startApplication()
+                val workspaces = directory.resolve("job-workspaces")
+                var catchUpJob: Path? = null
+                withTimeout(10_000) {
+                    while (catchUpJob == null) {
+                        if (workspaces.isDirectory()) catchUpJob = workspaces.listDirectoryEntries().singleOrNull()
+                        if (catchUpJob == null) delay(50)
+                    }
+                }
+                val catchUpId = assertNotNull(catchUpJob).fileName.toString()
+                assertNotEquals(firstJobId, catchUpId)
+                val response = client.get("/api/agents/jobs/$catchUpId") { bearerAuth(apiKey) }
+                assertEquals(HttpStatusCode.OK, response.status)
+            }
+        } finally {
+            directory.toFile().deleteRecursively()
+        }
+    }
+
 
     @Test
     fun `job failure can be polled after restart`() {

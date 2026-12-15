@@ -13,6 +13,8 @@ import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -22,6 +24,7 @@ import nb.api.jobs.JobStore
 import org.bouncycastle.util.Arrays.constantTimeAreEqual
 import java.nio.file.Path
 import java.security.MessageDigest
+import java.sql.SQLException
 
 val apiVer = 1
 
@@ -68,6 +71,16 @@ fun Application.module() {
     launch(Dispatchers.IO) {
         JobRunner(jobs, workspaceRoot.toAbsolutePath(), codexExecutable, log, model, reasoningEffort).run()
     }
+    launch(Dispatchers.IO) {
+        while (isActive) {
+            try {
+                jobs.enqueueDueDailyJobs()
+            } catch (error: SQLException) {
+                log.error("Could not queue due daily jobs", error)
+            }
+            delay(1_000)
+        }
+    }
 }
 
 // Compare fixed-length digests even when the supplied token has a different length.
@@ -93,6 +106,17 @@ private fun Route.agentRoutes(jobs: JobStore, loginManager: LoginManager) {
             val id = jobs.enqueue(payload)
             call.response.header(HttpHeaders.Location, "${call.request.path().trimEnd('/')}/$id")
             call.respond(HttpStatusCode.Accepted, buildJsonObject { put("id", id) })
+        }
+
+        post("/daily") {
+            val schedule = jobs.enqueueDaily(call.receive<JsonObject>())
+            val jobCollection = call.request.path().trimEnd('/').substringBeforeLast('/')
+            call.response.header(HttpHeaders.Location, "$jobCollection/${schedule.jobId}")
+            call.respond(HttpStatusCode.Accepted, buildJsonObject {
+                put("scheduleId", schedule.id)
+                put("jobId", schedule.jobId)
+                put("nextRunAt", schedule.nextRunAt.toString())
+            })
         }
 
         get("/{id}") {
