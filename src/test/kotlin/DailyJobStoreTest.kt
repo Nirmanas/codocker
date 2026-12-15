@@ -17,8 +17,34 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class DailyJobStoreTest {
+    @Test
+    fun `deleting a schedule stops its future runs after reopening the database`() = runBlocking {
+        val directory = createTempDirectory()
+        try {
+            val database = directory.resolve("jobs.db")
+            val createdAt = Instant.parse("2026-01-01T10:00:00Z")
+            val jobs = JobStore(database, Clock.fixed(createdAt, ZoneOffset.UTC))
+            val deleted = jobs.enqueueDaily(buildJsonObject { put("prompt", "Deleted daily job") })
+            val otherPayload = buildJsonObject { put("prompt", "Other daily job") }
+            val kept = jobs.enqueueDaily(otherPayload)
+            assertTrue(jobs.deleteDaily(deleted.id))
+
+            val restarted = JobStore(database, Clock.fixed(deleted.nextRunAt, ZoneOffset.UTC))
+            assertEquals(kept.id, restarted.listDaily().single().id)
+            val originalRuns = List(2) { assertNotNull(restarted.claimNext()) }
+            assertEquals(setOf(deleted.jobId, kept.jobId), originalRuns.map { it.id }.toSet())
+
+            restarted.enqueueDueDailyJobs()
+            assertEquals(otherPayload.toString(), assertNotNull(restarted.claimNext()).payload)
+            assertNull(restarted.claimNext())
+        } finally {
+            directory.toFile().deleteRecursively()
+        }
+    }
+
     @Test
     fun `queues one run per due schedule across restarts and concurrent checks`() = runBlocking {
         val directory = createTempDirectory()

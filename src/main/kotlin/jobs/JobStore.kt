@@ -2,7 +2,9 @@ package nb.api.jobs
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import org.sqlite.SQLiteConfig
 import org.sqlite.SQLiteDataSource
 import java.nio.file.Path
@@ -16,6 +18,7 @@ import java.util.UUID
 internal data class Job(val id: String, val status: String, val createdAt: String)
 internal data class QueuedJob(val id: String, val payload: String)
 internal data class DailyJobSchedule(val id: String, val jobId: String, val nextRunAt: Instant)
+internal data class DailyJob(val id: String, val payload: JsonObject, val nextRunAt: Instant)
 
 internal class JobStore(databasePath: Path, private val clock: Clock = Clock.systemUTC()) {
     private val dataSource = SQLiteDataSource(SQLiteConfig().apply { setBusyTimeout(5_000) }).apply {
@@ -68,6 +71,33 @@ internal class JobStore(databasePath: Path, private val clock: Clock = Clock.sys
                 statement.executeUpdate()
             }
             DailyJobSchedule(scheduleId, connection.insertJob(serialized, now), nextRunAt)
+        }
+    }
+
+    suspend fun listDaily(): List<DailyJob> = withContext(Dispatchers.IO) {
+        dataSource.connection.use { connection ->
+            connection.createStatement().use { statement ->
+                statement.executeQuery("SELECT id, payload, next_run_at_ms FROM daily_jobs ORDER BY next_run_at_ms, id").use { rows ->
+                    buildList {
+                        while (rows.next()) {
+                            add(DailyJob(
+                                id = rows.getString("id"),
+                                payload = Json.parseToJsonElement(rows.getString("payload")).jsonObject,
+                                nextRunAt = Instant.ofEpochMilli(rows.getLong("next_run_at_ms")),
+                            ))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun deleteDaily(scheduleId: String): Boolean = withContext(Dispatchers.IO) {
+        dataSource.connection.use { connection ->
+            connection.prepareStatement("DELETE FROM daily_jobs WHERE id = ?").use { statement ->
+                statement.setString(1, scheduleId)
+                statement.executeUpdate() == 1
+            }
         }
     }
 

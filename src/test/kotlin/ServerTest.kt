@@ -1,6 +1,7 @@
 package nb.api
 
 import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -19,6 +20,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -69,6 +71,46 @@ class ServerTest {
                 val createdAt = Instant.parse(job.getValue("createdAt").jsonPrimitive.content)
                 val nextRunAt = Instant.parse(schedule.getValue("nextRunAt").jsonPrimitive.content)
                 assertEquals(createdAt.truncatedTo(ChronoUnit.MILLIS).plus(Duration.ofDays(1)), nextRunAt)
+            }
+        } finally {
+            directory.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `daily schedules can be listed and deleted with authentication`() {
+        val directory = createTempDirectory()
+        try {
+            testApplication {
+                configureTestServer(directory.resolve("jobs.db"))
+                val endpoint = "/api/agents/jobs/daily"
+                assertEquals(HttpStatusCode.Unauthorized, client.get(endpoint).status)
+
+                val payload = buildJsonObject { put("prompt", "Review the daily build") }
+                val accepted = client.post(endpoint) {
+                    bearerAuth(apiKey)
+                    contentType(ContentType.Application.Json)
+                    setBody(payload.toString())
+                }
+                assertEquals(HttpStatusCode.Accepted, accepted.status)
+                val schedule = Json.parseToJsonElement(accepted.bodyAsText()).jsonObject
+                val scheduleUrl = "$endpoint/${schedule.getValue("scheduleId").jsonPrimitive.content}"
+                val jobUrl = assertNotNull(accepted.headers[HttpHeaders.Location])
+
+                val listed = client.get(endpoint) { bearerAuth(apiKey) }
+                assertEquals(HttpStatusCode.OK, listed.status)
+                val entry = Json.parseToJsonElement(listed.bodyAsText()).jsonArray.single().jsonObject
+                assertEquals(schedule["scheduleId"], entry["scheduleId"])
+                assertEquals(schedule["nextRunAt"], entry["nextRunAt"])
+                assertEquals(payload, entry["payload"])
+
+                assertEquals(HttpStatusCode.Unauthorized, client.delete(scheduleUrl).status)
+                assertEquals(HttpStatusCode.NoContent, client.delete(scheduleUrl) { bearerAuth(apiKey) }.status)
+                assertEquals(HttpStatusCode.NotFound, client.delete(scheduleUrl) { bearerAuth(apiKey) }.status)
+                val remaining = client.get(endpoint) { bearerAuth(apiKey) }
+                assertEquals(HttpStatusCode.OK, remaining.status)
+                assertTrue(Json.parseToJsonElement(remaining.bodyAsText()).jsonArray.isEmpty())
+                assertEquals(HttpStatusCode.OK, client.get(jobUrl) { bearerAuth(apiKey) }.status)
             }
         } finally {
             directory.toFile().deleteRecursively()

@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -108,15 +109,34 @@ private fun Route.agentRoutes(jobs: JobStore, loginManager: LoginManager) {
             call.respond(HttpStatusCode.Accepted, buildJsonObject { put("id", id) })
         }
 
-        post("/daily") {
-            val schedule = jobs.enqueueDaily(call.receive<JsonObject>())
-            val jobCollection = call.request.path().trimEnd('/').substringBeforeLast('/')
-            call.response.header(HttpHeaders.Location, "$jobCollection/${schedule.jobId}")
-            call.respond(HttpStatusCode.Accepted, buildJsonObject {
-                put("scheduleId", schedule.id)
-                put("jobId", schedule.jobId)
-                put("nextRunAt", schedule.nextRunAt.toString())
-            })
+        route("/daily") {
+            post {
+                val schedule = jobs.enqueueDaily(call.receive<JsonObject>())
+                val jobCollection = call.request.path().trimEnd('/').substringBeforeLast('/')
+                call.response.header(HttpHeaders.Location, "$jobCollection/${schedule.jobId}")
+                call.respond(HttpStatusCode.Accepted, buildJsonObject {
+                    put("scheduleId", schedule.id)
+                    put("jobId", schedule.jobId)
+                    put("nextRunAt", schedule.nextRunAt.toString())
+                })
+            }
+
+            get {
+                val schedules = jobs.listDaily().map { schedule ->
+                    buildJsonObject {
+                        put("scheduleId", schedule.id)
+                        put("payload", schedule.payload)
+                        put("nextRunAt", schedule.nextRunAt.toString())
+                    }
+                }
+                call.response.header(HttpHeaders.CacheControl, "no-store")
+                call.respond(JsonArray(schedules))
+            }
+
+            delete("/{scheduleId}") {
+                val deleted = call.pathParameters["scheduleId"]?.let { jobs.deleteDaily(it) } == true
+                call.respond(if (deleted) HttpStatusCode.NoContent else HttpStatusCode.NotFound)
+            }
         }
 
         get("/{id}") {

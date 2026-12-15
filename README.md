@@ -134,6 +134,8 @@ Job endpoints require `Authorization: Bearer <API_KEY>`. Missing or invalid toke
 
 - `POST /api/agents/jobs` accepts a JSON object, stores it with status `queued`, and returns `202 Accepted` with an `id` and a `Location` header.
 - `POST /api/agents/jobs/daily` accepts the same JSON object and queues the first run immediately. It returns `202 Accepted` with `scheduleId`, `jobId` for the first run, `nextRunAt` in UTC, and a `Location` header for the first run's status.
+- `GET /api/agents/jobs/daily` returns all daily schedules ordered by their next run. Each entry contains `scheduleId`, the original `payload`, and `nextRunAt` in UTC.
+- `DELETE /api/agents/jobs/daily/{scheduleId}` removes a daily schedule and returns `204 No Content`, or `404 Not Found` for an unknown schedule. Runs already queued, running, or finished remain in the job queue and history.
 - `GET /api/agents/jobs/{id}` returns the job's `id`, `status`, and `createdAt`. An unknown ID returns `404 Not Found`.
 
 A background worker starts one job at a time using `codex exec`. It passes the nonblank `prompt` string on standard input, or the entire JSON object when there is no nonblank string prompt. The job moves from `queued` to `running`, then to `succeeded` on exit code zero or `failed` if execution fails. Queued jobs are picked up when the server starts. An abrupt server exit can leave its current job in `running`.
