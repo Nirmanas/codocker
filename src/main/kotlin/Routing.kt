@@ -79,7 +79,7 @@ fun Application.module() {
             } catch (error: SQLException) {
                 log.error("Could not queue due daily jobs", error)
             }
-            delay(1_000)
+            delay(300_000)
         }
     }
 }

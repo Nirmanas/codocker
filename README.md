@@ -140,7 +140,7 @@ Job endpoints require `Authorization: Bearer <API_KEY>`. Missing or invalid toke
 
 A background worker starts one job at a time using `codex exec`. It passes the nonblank `prompt` string on standard input, or the entire JSON object when there is no nonblank string prompt. The job moves from `queued` to `running`, then to `succeeded` on exit code zero or `failed` if execution fails. Queued jobs are picked up when the server starts. An abrupt server exit can leave its current job in `running`.
 
-Daily schedules reuse the original job payload and queue a new run every 24 hours from creation. They persist in SQLite across server restarts. On startup, an overdue schedule queues one catch-up run and then resumes its original cadence. Each successful `POST /api/agents/jobs/daily` creates a separate schedule.
+Daily schedules reuse the original job payload and queue a run at the start of each `Europe/Vilnius` calendar day. They persist in SQLite across restarts. Each check queues one run for schedules with a stored run time earlier than the next local midnight, then advances them to that midnight. This includes one catch-up run if the server missed several days. Each successful `POST /api/agents/jobs/daily` creates a separate schedule.
 
 Install and authenticate the Codex CLI for the account running the server. The worker uses `codex` from the server's executable search path by default. Set `CODEX_EXECUTABLE` to the full path of the native executable to override it. See [Codex non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode).
 

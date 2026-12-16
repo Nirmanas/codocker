@@ -29,7 +29,7 @@ import java.nio.file.Path
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
-import java.time.temporal.ChronoUnit
+import java.time.ZoneId
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.isDirectory
 import kotlin.io.path.listDirectoryEntries
@@ -70,7 +70,9 @@ class ServerTest {
                 val job = Json.parseToJsonElement(response.bodyAsText()).jsonObject
                 val createdAt = Instant.parse(job.getValue("createdAt").jsonPrimitive.content)
                 val nextRunAt = Instant.parse(schedule.getValue("nextRunAt").jsonPrimitive.content)
-                assertEquals(createdAt.truncatedTo(ChronoUnit.MILLIS).plus(Duration.ofDays(1)), nextRunAt)
+                val zone = ZoneId.of("Europe/Vilnius")
+                val expected = createdAt.atZone(zone).toLocalDate().plusDays(1).atStartOfDay(zone).toInstant()
+                assertEquals(expected, nextRunAt)
             }
         } finally {
             directory.toFile().deleteRecursively()

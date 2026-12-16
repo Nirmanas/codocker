@@ -11,8 +11,8 @@ import java.nio.file.Path
 import java.sql.Connection
 import java.sql.SQLException
 import java.time.Clock
-import java.time.Duration
 import java.time.Instant
+import java.time.ZoneId
 import java.util.UUID
 
 internal data class Job(val id: String, val status: String, val createdAt: String)
@@ -62,7 +62,7 @@ internal class JobStore(databasePath: Path, private val clock: Clock = Clock.sys
         val scheduleId = UUID.randomUUID().toString()
         val serialized = payload.toString()
         val now = clock.instant()
-        val nextRunAt = Instant.ofEpochMilli(now.toEpochMilli() + DAILY_INTERVAL_MS)
+        val nextRunAt = nextDayStart(now)
         transaction { connection ->
             connection.prepareStatement("INSERT INTO daily_jobs (id, payload, next_run_at_ms) VALUES (?, ?, ?)").use { statement ->
                 statement.setString(1, scheduleId)
@@ -103,19 +103,19 @@ internal class JobStore(databasePath: Path, private val clock: Clock = Clock.sys
 
     fun enqueueDueDailyJobs() {
         val now = clock.instant()
-        val nowMillis = now.toEpochMilli()
+        val nextDayMillis = nextDayStart(now).toEpochMilli()
         transaction { connection ->
-            // Advance each due schedule to its first future slot and queue one run, even after downtime.
+            // Queue one run per due schedule and move it to the next local 8 hour.
             val payloads = connection.prepareStatement(
                 """
                 UPDATE daily_jobs
-                SET next_run_at_ms = next_run_at_ms + ((? - next_run_at_ms) / $DAILY_INTERVAL_MS + 1) * $DAILY_INTERVAL_MS
-                WHERE next_run_at_ms <= ?
+                SET next_run_at_ms = ?
+                WHERE next_run_at_ms < ?
                 RETURNING payload
                 """.trimIndent()
             ).use { statement ->
-                statement.setLong(1, nowMillis)
-                statement.setLong(2, nowMillis)
+                statement.setLong(1, nextDayMillis)
+                statement.setLong(2, nextDayMillis)
                 statement.executeQuery().use { rows ->
                     buildList { while (rows.next()) add(rows.getString("payload")) }
                 }
@@ -186,6 +186,11 @@ internal class JobStore(databasePath: Path, private val clock: Clock = Clock.sys
     }
 
     private companion object {
-        val DAILY_INTERVAL_MS = Duration.ofDays(1).toMillis()
+        val DAILY_JOB_ZONE: ZoneId = ZoneId.of("Europe/Vilnius")
+
+        fun nextDayStart(now: Instant): Instant {
+            val tomorrow = now.atZone(DAILY_JOB_ZONE).toLocalDate().plusDays(1)
+            return tomorrow.atStartOfDay(DAILY_JOB_ZONE).withHour(8).toInstant()
+        }
     }
 }

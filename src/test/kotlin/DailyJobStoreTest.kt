@@ -7,8 +7,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import nb.api.jobs.JobStore
+import java.sql.DriverManager
 import java.time.Clock
-import java.time.Duration
 import java.time.Instant
 import java.time.ZoneOffset
 import kotlin.io.path.createTempDirectory
@@ -20,6 +20,37 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class DailyJobStoreTest {
+    @Test
+    fun `a legacy run later today is queued and advanced across daylight saving time`() = runBlocking {
+        val directory = createTempDirectory()
+        try {
+            val database = directory.resolve("jobs.db")
+            val createdAt = Instant.parse("2026-03-28T18:00:00Z")
+            val jobs = JobStore(database, Clock.fixed(createdAt, ZoneOffset.UTC))
+            val schedule = jobs.enqueueDaily(buildJsonObject { put("prompt", "Legacy daily job") })
+            assertEquals(schedule.jobId, jobs.claimNext()?.id)
+            jobs.finish(schedule.jobId, "succeeded")
+
+            DriverManager.getConnection("jdbc:sqlite:$database").use { connection ->
+                connection.prepareStatement("UPDATE daily_jobs SET next_run_at_ms = ? WHERE id = ?").use { statement ->
+                    statement.setLong(1, Instant.parse("2026-03-29T18:00:00Z").toEpochMilli())
+                    statement.setString(2, schedule.id)
+                    statement.executeUpdate()
+                }
+            }
+
+            val localMidnight = Instant.parse("2026-03-28T22:00:00Z")
+            assertEquals(localMidnight, schedule.nextRunAt)
+            val restarted = JobStore(database, Clock.fixed(localMidnight, ZoneOffset.UTC))
+            repeat(2) { restarted.enqueueDueDailyJobs() }
+            assertNotNull(restarted.claimNext())
+            assertNull(restarted.claimNext())
+            assertEquals(Instant.parse("2026-03-29T21:00:00Z"), restarted.listDaily().single().nextRunAt)
+        } finally {
+            directory.toFile().deleteRecursively()
+        }
+    }
+
     @Test
     fun `deleting a schedule stops its future runs after reopening the database`() = runBlocking {
         val directory = createTempDirectory()
@@ -50,7 +81,7 @@ class DailyJobStoreTest {
         val directory = createTempDirectory()
         try {
             val database = directory.resolve("jobs.db")
-            val createdAt = Instant.parse("2026-01-01T10:00:00Z")
+            val createdAt = Instant.parse("2026-01-31T21:59:00Z")
             fun storeAt(time: Instant) = JobStore(database, Clock.fixed(time, ZoneOffset.UTC))
 
             val jobs = storeAt(createdAt)
@@ -60,13 +91,13 @@ class DailyJobStoreTest {
             assertEquals(schedule.jobId, first.id)
             assertEquals(payload.toString(), first.payload)
             jobs.finish(first.id, "succeeded")
-            assertEquals(createdAt.plus(Duration.ofDays(1)), schedule.nextRunAt)
+            assertEquals(Instant.parse("2026-01-31T22:00:00Z"), schedule.nextRunAt)
 
             val early = storeAt(schedule.nextRunAt.minusMillis(1))
             early.enqueueDueDailyJobs()
             assertNull(early.claimNext())
 
-            val restartedAt = createdAt.plus(Duration.ofDays(3)).plus(Duration.ofHours(5))
+            val restartedAt = Instant.parse("2026-02-03T05:00:00Z")
             val restarted = storeAt(restartedAt)
             val secondInstance = storeAt(restartedAt)
             listOf(restarted, secondInstance).map { instance ->
@@ -78,7 +109,9 @@ class DailyJobStoreTest {
             assertNull(restarted.claimNext())
             restarted.finish(catchUp.id, "succeeded")
 
-            val nextSlot = storeAt(createdAt.plus(Duration.ofDays(4)))
+            val nextMidnight = Instant.parse("2026-02-03T22:00:00Z")
+            assertEquals(nextMidnight, restarted.listDaily().single().nextRunAt)
+            val nextSlot = storeAt(nextMidnight)
             repeat(2) { nextSlot.enqueueDueDailyJobs() }
             val next = assertNotNull(nextSlot.claimNext())
             assertEquals(first.payload, next.payload)
