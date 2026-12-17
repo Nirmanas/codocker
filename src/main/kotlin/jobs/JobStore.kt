@@ -115,7 +115,7 @@ internal class JobStore(databasePath: Path, private val clock: Clock = Clock.sys
                 """.trimIndent()
             ).use { statement ->
                 statement.setLong(1, nextDayMillis)
-                statement.setLong(2, nextDayMillis)
+                statement.setLong(2, now.toEpochMilli())
                 statement.executeQuery().use { rows ->
                     buildList { while (rows.next()) add(rows.getString("payload")) }
                 }
