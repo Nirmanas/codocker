@@ -132,6 +132,8 @@ The server creates a SQLite `jobs` table on startup. It uses `jobs.db` in the wo
 
 Job endpoints require `Authorization: Bearer <API_KEY>`. Missing or invalid tokens receive `401 Unauthorized`. The `GET /api` endpoint is public.
 
+- `GET /api/agents/jobs` lists one-time jobs with id, status, createdAt and payload, newest first. Historical jobs from before schedule tracking are included because their origin is unknown.
+- `DELETE /api/agents/jobs/{id}` removes a queued or finished one-time job (204). A running job returns 409. Unknown IDs return 404. Files in the job workspace are retained.
 - `POST /api/agents/jobs` accepts a JSON object, stores it with status `queued`, and returns `202 Accepted` with an `id` and a `Location` header.
 - `POST /api/agents/jobs/daily` accepts the same JSON object and queues the first run immediately. It returns `202 Accepted` with `scheduleId`, `jobId` for the first run, `nextRunAt` in UTC, and a `Location` header for the first run's status.
 - `GET /api/agents/jobs/daily` returns all daily schedules ordered by their next run. Each entry contains `scheduleId`, the original `payload`, and `nextRunAt` in UTC.
@@ -140,7 +142,7 @@ Job endpoints require `Authorization: Bearer <API_KEY>`. Missing or invalid toke
 
 A background worker starts one job at a time using `codex exec`. It passes the nonblank `prompt` string on standard input, or the entire JSON object when there is no nonblank string prompt. The job moves from `queued` to `running`, then to `succeeded` on exit code zero or `failed` if execution fails. Queued jobs are picked up when the server starts. An abrupt server exit can leave its current job in `running`.
 
-Daily schedules reuse the original job payload and queue a run at the start of each `Europe/Vilnius` calendar day. They persist in SQLite across restarts. Each check queues one run for schedules with a stored run time earlier than the next local midnight, then advances them to that midnight. This includes one catch-up run if the server missed several days. Each successful `POST /api/agents/jobs/daily` creates a separate schedule.
+Daily schedules reuse the original job payload and queue a run at 08:00 each day in `Europe/Vilnius`. They persist in SQLite across restarts. Each check queues one run for schedules whose run time has arrived, then advances them to 08:00 tomorrow. This includes one catch-up run if the server missed several days. Each successful `POST /api/agents/jobs/daily` creates a separate schedule.
 
 Install and authenticate the Codex CLI for the account running the server. The worker uses `codex` from the server's executable search path by default. Set `CODEX_EXECUTABLE` to the full path of the native executable to override it. See [Codex non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode).
 

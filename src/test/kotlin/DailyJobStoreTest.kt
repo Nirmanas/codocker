@@ -21,7 +21,31 @@ import kotlin.test.assertTrue
 
 class DailyJobStoreTest {
     @Test
-    fun `a legacy run later today is queued and advanced across daylight saving time`() = runBlocking {
+    fun `existing jobs survive migration and running jobs cannot be removed`() = runBlocking {
+        val directory = createTempDirectory()
+        try {
+            val database = directory.resolve("jobs.db")
+            DriverManager.getConnection("jdbc:sqlite:$database").use { connection ->
+                connection.createStatement().use { statement ->
+                    statement.executeUpdate("CREATE TABLE jobs (id TEXT PRIMARY KEY, payload TEXT, status TEXT DEFAULT 'queued', created_at TEXT)")
+                    statement.executeUpdate("INSERT INTO jobs VALUES ('legacy', '{}', 'queued', '2026-01-01T10:00:00Z')")
+                }
+            }
+            val jobs = JobStore(database)
+            assertEquals(1, jobs.listOnce().size)
+            assertEquals("legacy", jobs.claimNext()?.id)
+            assertEquals(false, jobs.deleteOnce("legacy"))
+            jobs.finish("legacy", "succeeded")
+            assertTrue(jobs.deleteOnce("legacy"))
+            assertTrue(jobs.deleteOnce(jobs.enqueue(buildJsonObject {})))
+            assertTrue(JobStore(database).listOnce().isEmpty())
+        } finally {
+            directory.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a legacy run waits until due and advanced across daylight saving time`() = runBlocking {
         val directory = createTempDirectory()
         try {
             val database = directory.resolve("jobs.db")
@@ -39,13 +63,15 @@ class DailyJobStoreTest {
                 }
             }
 
-            val localMidnight = Instant.parse("2026-03-28T22:00:00Z")
-            assertEquals(localMidnight, schedule.nextRunAt)
-            val restarted = JobStore(database, Clock.fixed(localMidnight, ZoneOffset.UTC))
+            val morning = Instant.parse("2026-03-29T05:00:00Z")
+            assertEquals(morning, schedule.nextRunAt)
+            jobs.enqueueDueDailyJobs()
+            assertNull(jobs.claimNext())
+            val restarted = JobStore(database, Clock.fixed(Instant.parse("2026-03-29T18:00:00Z"), ZoneOffset.UTC))
             repeat(2) { restarted.enqueueDueDailyJobs() }
             assertNotNull(restarted.claimNext())
             assertNull(restarted.claimNext())
-            assertEquals(Instant.parse("2026-03-29T21:00:00Z"), restarted.listDaily().single().nextRunAt)
+            assertEquals(Instant.parse("2026-03-30T05:00:00Z"), restarted.listDaily().single().nextRunAt)
         } finally {
             directory.toFile().deleteRecursively()
         }
@@ -69,6 +95,7 @@ class DailyJobStoreTest {
             assertEquals(setOf(deleted.jobId, kept.jobId), originalRuns.map { it.id }.toSet())
 
             restarted.enqueueDueDailyJobs()
+            assertTrue(restarted.listOnce().isEmpty())
             assertEquals(otherPayload.toString(), assertNotNull(restarted.claimNext()).payload)
             assertNull(restarted.claimNext())
         } finally {
@@ -91,7 +118,7 @@ class DailyJobStoreTest {
             assertEquals(schedule.jobId, first.id)
             assertEquals(payload.toString(), first.payload)
             jobs.finish(first.id, "succeeded")
-            assertEquals(Instant.parse("2026-01-31T22:00:00Z"), schedule.nextRunAt)
+            assertEquals(Instant.parse("2026-02-01T06:00:00Z"), schedule.nextRunAt)
 
             val early = storeAt(schedule.nextRunAt.minusMillis(1))
             early.enqueueDueDailyJobs()
@@ -109,9 +136,9 @@ class DailyJobStoreTest {
             assertNull(restarted.claimNext())
             restarted.finish(catchUp.id, "succeeded")
 
-            val nextMidnight = Instant.parse("2026-02-03T22:00:00Z")
-            assertEquals(nextMidnight, restarted.listDaily().single().nextRunAt)
-            val nextSlot = storeAt(nextMidnight)
+            val nextMorning = Instant.parse("2026-02-04T06:00:00Z")
+            assertEquals(nextMorning, restarted.listDaily().single().nextRunAt)
+            val nextSlot = storeAt(nextMorning)
             repeat(2) { nextSlot.enqueueDueDailyJobs() }
             val next = assertNotNull(nextSlot.claimNext())
             assertEquals(first.payload, next.payload)

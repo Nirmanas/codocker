@@ -109,6 +109,21 @@ private fun Route.agentRoutes(jobs: JobStore, loginManager: LoginManager) {
             call.respond(HttpStatusCode.Accepted, buildJsonObject { put("id", id) })
         }
 
+        get {
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+            call.respond(JsonArray(jobs.listOnce()))
+        }
+
+        delete("/{id}") {
+            val id = call.pathParameters["id"]!!
+            val status = when {
+                jobs.deleteOnce(id) -> HttpStatusCode.NoContent
+                jobs.find(id)?.status == "running" -> HttpStatusCode.Conflict
+                else -> HttpStatusCode.NotFound
+            }
+            call.respond(status)
+        }
+
         route("/daily") {
             post {
                 val schedule = jobs.enqueueDaily(call.receive<JsonObject>())

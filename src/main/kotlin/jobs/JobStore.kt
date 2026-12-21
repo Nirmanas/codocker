@@ -4,6 +4,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.serialization.json.jsonObject
 import org.sqlite.SQLiteConfig
 import org.sqlite.SQLiteDataSource
@@ -47,6 +49,10 @@ internal class JobStore(databasePath: Path, private val clock: Clock = Clock.sys
                     )
                     """.trimIndent()
                 )
+                val hasSource = statement.executeQuery("PRAGMA table_info(jobs)").use { columns ->
+                    generateSequence { if (columns.next()) columns.getString("name") else null }.any { it == "schedule_id" }
+                }
+                if (!hasSource) statement.executeUpdate("ALTER TABLE jobs ADD COLUMN schedule_id TEXT")
                 statement.executeUpdate("CREATE INDEX IF NOT EXISTS daily_jobs_next_run ON daily_jobs (next_run_at_ms)")
             }
         }
@@ -70,7 +76,35 @@ internal class JobStore(databasePath: Path, private val clock: Clock = Clock.sys
                 statement.setLong(3, nextRunAt.toEpochMilli())
                 statement.executeUpdate()
             }
-            DailyJobSchedule(scheduleId, connection.insertJob(serialized, now), nextRunAt)
+            DailyJobSchedule(scheduleId, connection.insertJob(serialized, now, scheduleId), nextRunAt)
+        }
+    }
+
+    suspend fun listOnce(): List<JsonObject> = withContext(Dispatchers.IO) {
+        dataSource.connection.use { connection ->
+            connection.createStatement().use { statement ->
+                statement.executeQuery(
+                    "SELECT id, status, created_at, payload FROM jobs WHERE schedule_id IS NULL ORDER BY created_at DESC"
+                ).use { rows ->
+                    buildList {
+                        while (rows.next()) add(buildJsonObject {
+                            put("id", rows.getString("id"))
+                            put("status", rows.getString("status"))
+                            put("createdAt", rows.getString("created_at"))
+                            put("payload", Json.parseToJsonElement(rows.getString("payload")))
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun deleteOnce(id: String): Boolean = withContext(Dispatchers.IO) {
+        dataSource.connection.use { connection ->
+            connection.prepareStatement("DELETE FROM jobs WHERE id = ? AND schedule_id IS NULL AND status != 'running'").use {
+                it.setString(1, id)
+                it.executeUpdate() == 1
+            }
         }
     }
 
@@ -110,26 +144,27 @@ internal class JobStore(databasePath: Path, private val clock: Clock = Clock.sys
                 """
                 UPDATE daily_jobs
                 SET next_run_at_ms = ?
-                WHERE next_run_at_ms < ?
-                RETURNING payload
+                WHERE next_run_at_ms <= ?
+                RETURNING id, payload
                 """.trimIndent()
             ).use { statement ->
                 statement.setLong(1, nextDayMillis)
                 statement.setLong(2, now.toEpochMilli())
                 statement.executeQuery().use { rows ->
-                    buildList { while (rows.next()) add(rows.getString("payload")) }
+                    buildList { while (rows.next()) add(rows.getString("id") to rows.getString("payload")) }
                 }
             }
-            payloads.forEach { connection.insertJob(it, now) }
+            payloads.forEach { (id, payload) -> connection.insertJob(payload, now, id) }
         }
     }
 
-    private fun Connection.insertJob(payload: String, createdAt: Instant): String {
+    private fun Connection.insertJob(payload: String, createdAt: Instant, scheduleId: String? = null): String {
         val id = UUID.randomUUID().toString()
-        prepareStatement("INSERT INTO jobs (id, payload, created_at) VALUES (?, ?, ?)").use { statement ->
+        prepareStatement("INSERT INTO jobs (id, payload, created_at, schedule_id) VALUES (?, ?, ?, ?)").use { statement ->
             statement.setString(1, id)
             statement.setString(2, payload)
             statement.setString(3, createdAt.toString())
+            statement.setString(4, scheduleId)
             statement.executeUpdate()
         }
         return id

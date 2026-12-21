@@ -71,7 +71,7 @@ class ServerTest {
                 val createdAt = Instant.parse(job.getValue("createdAt").jsonPrimitive.content)
                 val nextRunAt = Instant.parse(schedule.getValue("nextRunAt").jsonPrimitive.content)
                 val zone = ZoneId.of("Europe/Vilnius")
-                val expected = createdAt.atZone(zone).toLocalDate().plusDays(1).atStartOfDay(zone).toInstant()
+                val expected = createdAt.atZone(zone).toLocalDate().plusDays(1).atTime(8, 0).atZone(zone).toInstant()
                 assertEquals(expected, nextRunAt)
             }
         } finally {
@@ -215,6 +215,13 @@ class ServerTest {
                 assertEquals(jobId, job["id"]?.jsonPrimitive?.content)
                 assertEquals("failed", job["status"]?.jsonPrimitive?.content)
                 assertNotNull(job["createdAt"]?.jsonPrimitive?.content)
+                val collection = "/api/agents/jobs"
+                assertEquals(HttpStatusCode.Unauthorized, client.get(collection).status)
+                val list = client.get(collection) { bearerAuth(apiKey) }
+                assertEquals(jobId, Json.parseToJsonElement(list.bodyAsText()).jsonArray.single().jsonObject["id"]?.jsonPrimitive?.content)
+                assertEquals(HttpStatusCode.Unauthorized, client.delete(jobUrl).status)
+                assertEquals(HttpStatusCode.NoContent, client.delete(jobUrl) { bearerAuth(apiKey) }.status)
+                assertEquals(HttpStatusCode.NotFound, client.get(jobUrl) { bearerAuth(apiKey) }.status)
                 assertEquals(HttpStatusCode.NotFound, client.get("/api/agents/jobs/unknown") {
                     bearerAuth(apiKey)
                 }.status)
