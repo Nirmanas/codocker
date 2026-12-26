@@ -22,8 +22,6 @@ internal class JobRunner(
     private val workspaceRoot: Path,
     private val codexExecutable: String,
     private val log: Logger,
-    private val model: String,
-    private val reasoningEffort: String,
     private val discord: DiscordService = DiscordService(),
 ) {
     suspend fun run() {
@@ -104,7 +102,7 @@ internal class JobRunner(
             Files.writeString(promptFile, taskPrompt)
             val process = ProcessBuilder(
                 codexExecutable, "--ask-for-approval", "never", "exec",
-                "--model", model, "-c", "model_reasoning_effort=\"$reasoningEffort\"",
+                "--model", job.options.model, "-c", "model_reasoning_effort=\"${job.options.reasoningEffort}\"",
                 "--sandbox", "workspace-write", "--skip-git-repo-check", "-",
             ).directory(files.workspace.toFile())
                 .redirectInput(promptFile.toFile())

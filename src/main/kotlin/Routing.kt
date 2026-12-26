@@ -20,6 +20,8 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import nb.api.jobs.JobOptions
+import nb.api.jobs.putOptions
 import nb.api.jobs.JobRunner
 import nb.api.jobs.JobStore
 import org.bouncycastle.util.Arrays.constantTimeAreEqual
@@ -41,7 +43,7 @@ fun Application.module() {
     ) { "Set codex.model_reasoning_effort before starting the server" }
     val expectedTokenDigest = tokenDigest(expectedToken)
     val databasePath = Path.of(environment.config.property("jobs.databasePath").getString())
-    val jobs = JobStore(databasePath)
+    val jobs = JobStore(databasePath, JobOptions(model, reasoningEffort))
     val workspaceRoot = environment.config.propertyOrNull("jobs.workspaceRoot")?.getString()?.let { Path.of(it) }
         ?: databasePath.toAbsolutePath().resolveSibling("job-workspaces")
     val codexExecutable = environment.config.propertyOrNull("jobs.codexExecutable")?.getString() ?: "codex"
@@ -70,7 +72,7 @@ fun Application.module() {
         }
     }
     launch(Dispatchers.IO) {
-        JobRunner(jobs, workspaceRoot.toAbsolutePath(), codexExecutable, log, model, reasoningEffort).run()
+        JobRunner(jobs, workspaceRoot.toAbsolutePath(), codexExecutable, log).run()
     }
     launch(Dispatchers.IO) {
         while (isActive) {
@@ -88,6 +90,15 @@ fun Application.module() {
 private fun tokenDigest(token: String): ByteArray =
     MessageDigest.getInstance("SHA-256").digest(token.encodeToByteArray())
 
+private suspend fun ApplicationCall.resolveOptions(jobs: JobStore, payload: JsonObject): JobOptions? {
+    return try {
+        jobs.defaults.resolve(payload)
+    } catch (error: IllegalArgumentException) {
+        respond(HttpStatusCode.BadRequest, buildJsonObject { put("error", error.message) })
+        null
+    }
+}
+
 private fun Route.agentRoutes(jobs: JobStore, loginManager: LoginManager) {
     route("/codex/login") {
         get {
@@ -104,9 +115,17 @@ private fun Route.agentRoutes(jobs: JobStore, loginManager: LoginManager) {
     route("/agents/jobs") {
         post {
             val payload = call.receive<JsonObject>()
-            val id = jobs.enqueue(payload)
+            val options = call.resolveOptions(jobs, payload) ?: return@post
+            val id = jobs.enqueue(payload, options)
             call.response.header(HttpHeaders.Location, "${call.request.path().trimEnd('/')}/$id")
-            call.respond(HttpStatusCode.Accepted, buildJsonObject { put("id", id) })
+            call.respond(HttpStatusCode.Accepted, buildJsonObject {
+                put("id", id)
+                putOptions(options)
+            })
+        }
+
+        get("/options") {
+            call.respond(jobs.defaults.catalog())
         }
 
         get {
@@ -126,12 +145,15 @@ private fun Route.agentRoutes(jobs: JobStore, loginManager: LoginManager) {
 
         route("/daily") {
             post {
-                val schedule = jobs.enqueueDaily(call.receive<JsonObject>())
+                val payload = call.receive<JsonObject>()
+                val options = call.resolveOptions(jobs, payload) ?: return@post
+                val schedule = jobs.enqueueDaily(payload, options)
                 val jobCollection = call.request.path().trimEnd('/').substringBeforeLast('/')
                 call.response.header(HttpHeaders.Location, "$jobCollection/${schedule.jobId}")
                 call.respond(HttpStatusCode.Accepted, buildJsonObject {
                     put("scheduleId", schedule.id)
                     put("jobId", schedule.jobId)
+                    putOptions(options)
                     put("nextRunAt", schedule.nextRunAt.toString())
                 })
             }
@@ -141,6 +163,7 @@ private fun Route.agentRoutes(jobs: JobStore, loginManager: LoginManager) {
                     buildJsonObject {
                         put("scheduleId", schedule.id)
                         put("payload", schedule.payload)
+                        putOptions(schedule.options)
                         put("nextRunAt", schedule.nextRunAt.toString())
                     }
                 }
@@ -165,6 +188,7 @@ private fun Route.agentRoutes(jobs: JobStore, loginManager: LoginManager) {
             call.respond(buildJsonObject {
                 put("id", job.id)
                 put("status", job.status)
+                putOptions(job.options)
                 put("createdAt", job.createdAt)
             })
         }

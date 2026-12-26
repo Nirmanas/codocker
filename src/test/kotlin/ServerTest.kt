@@ -24,6 +24,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import nb.api.jobs.JobOptions
 import nb.api.jobs.JobStore
 import java.nio.file.Path
 import java.time.Clock
@@ -37,6 +38,55 @@ import kotlin.test.*
 
 class ServerTest {
     private val apiKey = "test-api-key"
+
+    @Test
+    fun `options are authenticated and validated before storing either kind of job`() {
+        val directory = createTempDirectory()
+        try {
+            testApplication {
+                configureTestServer(directory.resolve("jobs.db"))
+                val root = "/api/agents/jobs"
+                assertEquals(HttpStatusCode.Unauthorized, client.get("$root/options").status)
+                val catalog = client.get("$root/options") { bearerAuth(apiKey) }
+                val options = Json.parseToJsonElement(catalog.bodyAsText()).jsonObject
+                val luna = options.getValue("models").jsonArray.single {
+                    it.jsonObject["model"]?.jsonPrimitive?.content == "gpt-6-luna"
+                }
+                assertTrue(luna.jsonObject.getValue("reasoningEfforts").jsonArray.any { it.jsonPrimitive.content == "high" })
+                for (endpoint in listOf(root, "$root/daily")) {
+                    for (invalid in listOf(
+                        """{"model":"unknown"}""", """{"model":42}""", """{"reasoningEffort":null}""",
+                        """{"reasoningEffort":"invalid"}""", """{"model":"gpt-6-luna","reasoningEffort":"ultra"}"""
+                    )) {
+                        val response = client.post(endpoint) {
+                            bearerAuth(apiKey)
+                            contentType(ContentType.Application.Json)
+                            setBody(invalid)
+                        }
+                        assertEquals(HttpStatusCode.BadRequest, response.status)
+                    }
+                    val accepted = client.post(endpoint) {
+                        bearerAuth(apiKey)
+                        contentType(ContentType.Application.Json)
+                        setBody("""{"prompt":"test","model":"gpt-6-luna","reasoningEffort":"high"}""")
+                    }
+                    assertEquals(HttpStatusCode.Accepted, accepted.status)
+                    val listed = client.get(endpoint) { bearerAuth(apiKey) }
+                    val detail = client.get(assertNotNull(accepted.headers[HttpHeaders.Location])) { bearerAuth(apiKey) }
+                    for (item in listOf(
+                        Json.parseToJsonElement(accepted.bodyAsText()),
+                        Json.parseToJsonElement(listed.bodyAsText()).jsonArray.single(),
+                        Json.parseToJsonElement(detail.bodyAsText())
+                    )) {
+                        assertEquals("gpt-6-luna", item.jsonObject.getValue("model").jsonPrimitive.content)
+                        assertEquals("high", item.jsonObject.getValue("reasoningEffort").jsonPrimitive.content)
+                    }
+                }
+            }
+        } finally {
+            directory.toFile().deleteRecursively()
+        }
+    }
 
     @Test
     fun `daily endpoint schedules an immediate job and returns its status URL`() {
@@ -68,6 +118,8 @@ class ServerTest {
                 val response = client.get(jobUrl) { bearerAuth(apiKey) }
                 assertEquals(HttpStatusCode.OK, response.status)
                 val job = Json.parseToJsonElement(response.bodyAsText()).jsonObject
+                assertEquals("gpt-6.2-sol", job.getValue("model").jsonPrimitive.content)
+                assertEquals("medium", job.getValue("reasoningEffort").jsonPrimitive.content)
                 val createdAt = Instant.parse(job.getValue("createdAt").jsonPrimitive.content)
                 val nextRunAt = Instant.parse(schedule.getValue("nextRunAt").jsonPrimitive.content)
                 val zone = ZoneId.of("Europe/Vilnius")
@@ -124,7 +176,7 @@ class ServerTest {
         val directory = createTempDirectory()
         val database = directory.resolve("jobs.db")
         try {
-            val previousServer = JobStore(database, Clock.offset(Clock.systemUTC(), Duration.ofDays(-3)))
+            val previousServer = JobStore(database, JobOptions("gpt-6.2-sol", "medium"), Clock.offset(Clock.systemUTC(), Duration.ofDays(-3)))
             val firstJobId = runBlocking {
                 val schedule = previousServer.enqueueDaily(buildJsonObject { put("prompt", "Review the daily build") })
                 assertEquals(schedule.jobId, previousServer.claimNext()?.id)
@@ -238,6 +290,8 @@ class ServerTest {
                     "jobs.databasePath" to database.toString(),
                     "jobs.codexExecutable" to database.resolveSibling("missing-codex").toString(),
                     "auth.apiKey" to apiKey,
+                    "codex.model" to "gpt-6.2-sol",
+                    "codex.model_reasoning_effort" to "medium",
                 )
             )
         }

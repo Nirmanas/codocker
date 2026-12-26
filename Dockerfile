@@ -20,7 +20,6 @@ RUN apt-get update \
 ENV HOME=/home/agents \
     CODEX_HOME=/home/agents/.codex \
     GH_CONFIG_DIR=/home/agents/.config/gh
-COPY --chown=agents:agents AGENTS.md ${CODEX_HOME}/AGENTS.md
 WORKDIR /opt/agents
 COPY --from=build /build/build/install/agents ./
 USER agents

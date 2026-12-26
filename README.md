@@ -140,6 +140,22 @@ Job endpoints require `Authorization: Bearer <API_KEY>`. Missing or invalid toke
 - `DELETE /api/agents/jobs/daily/{scheduleId}` removes a daily schedule and returns `204 No Content`, or `404 Not Found` for an unknown schedule. Runs already queued, running, or finished remain in the job queue and history.
 - `GET /api/agents/jobs/{id}` returns the job's `id`, `status`, and `createdAt`. An unknown ID returns `404 Not Found`.
 
+### Model and reasoning options
+
+Both POST routes accept optional top-level `model` and `reasoningEffort` strings. For example, a request body can be
+
+```json
+{"prompt":"Review the build","model":"gpt-6-luna","reasoningEffort":"high"}
+```
+
+Use authenticated `GET /api/agents/jobs/options` to populate selectors. It returns `defaults` and a `models` array with `model` and `reasoningEfforts` for each entry. The server validates exact, case-sensitive values using the visible catalog captured from `codex debug models` in `JobOptions.kt`. Account access can vary. Refresh the enum when the CLI catalog changes. Invalid values, including null and unsupported combinations, return `400` before anything is queued.
+
+Each omitted field uses its own `application.yaml` default. Set `CODEX_MODEL` (default `gpt-6.2-sol`) and `CODEX_MODEL_REASONING_EFFORT` (default `medium`) to override them. The server saves both resolved values in SQLite at submission, including for all future runs of a daily schedule. On migration, existing records receive the defaults in effect at migration time because earlier settings were never recorded.
+
+Both POST responses, both lists, and individual job responses include the effective `model` and `reasoningEffort` at the top level. Lists retain the original request in `payload`.
+
+### Job execution
+
 A background worker starts one job at a time using `codex exec`. It passes the nonblank `prompt` string on standard input, or the entire JSON object when there is no nonblank string prompt. The job moves from `queued` to `running`, then to `succeeded` on exit code zero or `failed` if execution fails. Queued jobs are picked up when the server starts. An abrupt server exit can leave its current job in `running`.
 
 Daily schedules reuse the original job payload and queue a run at 08:00 each day in `Europe/Vilnius`. They persist in SQLite across restarts. Each check queues one run for schedules whose run time has arrived, then advances them to 08:00 tomorrow. This includes one catch-up run if the server missed several days. Each successful `POST /api/agents/jobs/daily` creates a separate schedule.
