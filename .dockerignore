@@ -1,4 +1,5 @@
 .env*
+google-api/
 .git
 .gradle
 .idea

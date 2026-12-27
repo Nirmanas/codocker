@@ -7,7 +7,7 @@ RUN sh ./gradlew --no-daemon installDist
 
 FROM eclipse-temurin:21-jre-noble
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends bubblewrap gh git nodejs npm \
+    && apt-get install -y --no-install-recommends bubblewrap curl gh git nodejs npm \
     && git config --system credential.https://github.com.helper '!gh auth git-credential' \
     && git config --system credential.https://gist.github.com.helper '!gh auth git-credential' \
     && npm install --global @openai/codex@0.167.0 \
@@ -22,6 +22,7 @@ ENV HOME=/home/agents \
     GH_CONFIG_DIR=/home/agents/.config/gh
 WORKDIR /opt/agents
 COPY --from=build /build/build/install/agents ./
+COPY AGENTS.md ./
 USER agents
 EXPOSE 8080
 CMD ["/opt/agents/bin/agents"]

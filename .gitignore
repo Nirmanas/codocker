@@ -10,3 +10,5 @@ build/
 /.idea/
 *.iml
 /bin
+
+google-cloud-key.json
