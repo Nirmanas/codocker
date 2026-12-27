@@ -103,7 +103,7 @@ internal class JobRunner(
             val process = ProcessBuilder(
                 codexExecutable, "--ask-for-approval", "never", "exec",
                 "--model", job.options.model, "-c", "model_reasoning_effort=\"${job.options.reasoningEffort}\"",
-                "--sandbox", "workspace-write", "--skip-git-repo-check", "-",
+                "--sandbox", "workspace-write", "-c", "sandbox_workspace_write.network_access=true", "--skip-git-repo-check", "-",
             ).directory(files.workspace.toFile())
                 .redirectInput(promptFile.toFile())
                 .redirectOutput(files.resultFile.toFile())
