@@ -98,7 +98,7 @@ internal class JobRunner(
             ?.takeIf { it.isString && it.content.isNotBlank() }?.content ?: job.payload
         val promptFile = files.createPromptFile()
         try {
-            val taskPrompt = if (discord.isConfigured) "$prompt\n\n$DISCORD_OUTPUT_INSTRUCTIONS" else prompt
+            val taskPrompt = if (discord.isConfigured) "$prompt\n\n$DISCORD_OUTPUT_INSTRUCTIONS\n\n$GOOGLE_SHEETS_OUTPUT_INSTRUCTIONS" else prompt
             Files.writeString(promptFile, taskPrompt)
             val process = ProcessBuilder(
                 codexExecutable, "--ask-for-approval", "never", "exec",
@@ -133,6 +133,9 @@ internal class JobRunner(
             Format the final response as a single raw Discord message JSON object using only "content" and/or "embeds".
             Use up to 2,000 characters for "content" and up to 10 rich embeds with 6,000 characters of combined embed text.
             Summarize the result, checks, and deliverable locations in the message. Return the JSON object by itself.
+        """.trimIndent()
+        val GOOGLE_SHEETS_OUTPUT_INSTRUCTIONS = """
+            If the final response contains multiple results, summarize them in the Google Sheets. For more detailed instructions view the AGENTS.md file.
         """.trimIndent()
     }
 }
