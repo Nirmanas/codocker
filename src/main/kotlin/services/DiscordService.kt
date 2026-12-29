@@ -71,7 +71,7 @@ class DiscordService internal constructor(
         val request = HttpRequest.newBuilder(URI.create("$apiBaseUrl/channels/$channel/messages"))
             .timeout(Duration.ofSeconds(15))
             .header("Authorization", "Bot $token")
-            .header("User-Agent", "DiscordBot (https://github.com/example/project, 1.0)")
+            .header("User-Agent", "DiscordBot (https://github.com/Nirmanas/codocker, 1.0)")
             .header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofString(body.toString()))
             .build()

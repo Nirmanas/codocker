@@ -1,14 +1,16 @@
-
 .env
-/jobs.db
-/jobs.db-*
+.env.*
+!.env.example
+google-cloud-key.json
+
+/jobs.db*
 /job-workspaces/
 
+.gradle/
+.kotlin/
 build/
-.kotlin
-.gradle
+/bin/
 /.idea/
 *.iml
-/bin
-
-google-cloud-key.json
+.ruff_cache/
+/google-api/tmp/
