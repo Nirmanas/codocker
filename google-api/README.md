@@ -5,6 +5,10 @@ The Compose service keeps the name `google-api`. Codex reads
 The only configured server is `google_sheets`, using Streamable HTTP at
 `http://google-api:8000/google/mcp`. No gateway port is published.
 
+The worker sets `default_tools_approval_mode = "approve"` for this server.
+Codex can call all its tools, including writes and clears, without a human
+prompt. Google can still require consent or deny an operation.
+
 The gateway uses FastMCP to proxy Google's [Sheets MCP tools](https://developers.google.com/workspace/sheets/api/reference/mcp)
 at `https://sheetsmcp.googleapis.com/mcp/v1self`. This is Google's self-mode
 endpoint for clients without interactive approval prompts. Google policies
@@ -65,7 +69,9 @@ token routes in the running gateway.
 Create a module in `routes/` following [google-mcp.py](routes/google-mcp.py).
 Use `gateway.mcp_proxy` with a fixed HTTPS endpoint and the provider's
 `httpx2.Auth` implementation. Return the server's HTTP app at `/mcp`, register
-its prefix in `app.py`, and add its internal URL to `config.toml`. Mount any
+its prefix in `app.py`, and add its internal URL to `config.toml`. For unattended
+calls, set `default_tools_approval_mode = "approve"` in each new server's
+`[mcp_servers.<name>]` section. Mount any
 additional secrets only in the gateway. Rebuild and restart after changes.
 
 ## Local tests
