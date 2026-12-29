@@ -48,7 +48,7 @@ def create_server():
     proxy = mcp_proxy("Google Sheets", SHEETS_MCP, auth)
 
     # Sheets MCP operates on known IDs. Keep Drive discovery on the same endpoint.
-    @proxy.tool
+    @proxy.tool(annotations={"readOnlyHint": True, "destructiveHint": False})
     async def list_spreadsheets() -> list[dict]:
         """List accessible Google Sheets files with id, name and canEdit."""
         params = {

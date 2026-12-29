@@ -106,6 +106,11 @@ class GatewayTest(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 202)
         listing, _ = self.rpc("tools/list", {})
+        discovery = next(
+            t for t in listing["tools"] if t["name"] == "list_spreadsheets"
+        )
+        self.assertTrue(discovery["annotations"]["readOnlyHint"])
+        self.assertFalse(discovery["annotations"]["destructiveHint"])
         self.assertEqual(
             {t["name"] for t in listing["tools"]}, {"get_values", "list_spreadsheets"}
         )
