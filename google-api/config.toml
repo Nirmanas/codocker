@@ -1,0 +1,4 @@
+[mcp_servers.google_sheets]
+url = "http://google-api:8000/google/mcp"
+startup_timeout_sec = 30
+tool_timeout_sec = 90

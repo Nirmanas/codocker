@@ -1,3 +1,7 @@
 *
 !app.py
+!gateway.py
+!routes/
+routes/*
+!routes/*.py
 !requirements.txt

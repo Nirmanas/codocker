@@ -15,6 +15,7 @@ services:
       - app-data:/var/lib/agents
       - codex-data:/home/agents/.codex
       - ./AGENTS.md:/home/agents/.codex/AGENTS.md:ro
+      - ./google-api/config.toml:/etc/codex/config.toml:ro
       - github-data:/home/agents/.config/gh
     cap_drop:
       - ALL
@@ -26,7 +27,7 @@ services:
     build: ./google-api
     init: true
     volumes:
-      - ./google-api/google-cloud-key.json:/app/google-cloud-key.json:ro
+      - ./google-api/credentials:/app/credentials:ro
 volumes:
   app-data:
   codex-data:

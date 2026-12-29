@@ -1,152 +1,198 @@
+import asyncio
+import json
+import tomllib
 import unittest
-from io import BytesIO
+from importlib import import_module
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-import requests
+import httpx2
 from fastapi.testclient import TestClient
-from openpyxl import load_workbook
+from fastmcp import FastMCP
+from google.oauth2.credentials import Credentials
 
-from app import app
+import login
+from app import create_app
 
-URL = "/spreadsheets/test-id/values?range='My Sheet'!A1:B2"
-TARGET = "https://sheets.googleapis.com/v4/spreadsheets/test-id/values/%27My%20Sheet%27%21A1%3AB2"
-DATA = {"values": [["=test", 42], [True, None]]}
+google = import_module("routes.google-mcp")
+config = tomllib.loads(Path(__file__).with_name("config.toml").read_text())
+URL = config["mcp_servers"]["google_sheets"]["url"]
 
 
-class SheetsTests(unittest.TestCase):
+class GatewayTest(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch("app.Credentials.from_service_account_file"))
-        session = self.enterContext(patch("app.AuthorizedSession"))
-        self.request = session.return_value.__enter__.return_value.request
-        self.response = self.request.return_value
-        self.response.status_code = 200
-        self.response.json.return_value = DATA.copy()
-        self.client = self.enterContext(TestClient(app))
+        upstream = FastMCP("Mock Google")
 
-    def test_read(self):
-        self.assertEqual(self.client.get(URL).json(), DATA)
-        self.assertEqual(self.request.call_args.args, ("GET", TARGET))
-        self.response.json.return_value = {}
-        self.assertEqual(self.client.get(URL).json()["values"], [])
+        @upstream.tool
+        def get_values(spreadsheet_id: str) -> str:
+            return f"data from {spreadsheet_id}"
 
-    def test_excel(self):
-        response = self.client.get(URL + "&format=xlsx")
-        sheet = load_workbook(BytesIO(response.content)).active
-        self.assertEqual(sheet["A1"].data_type, "s")
-        self.assertEqual(sheet["A1"].value, "=test")
-        self.assertEqual(sheet["B1"].value, 42)
+        backend = upstream.http_app(
+            path="/mcp/v1self",
+            stateless_http=True,
+            json_response=True,
+            allowed_hosts=["sheetsmcp.googleapis.com"],
+        )
+        self.enterContext(TestClient(backend))
+        transport = httpx2.ASGITransport(app=backend)
+        self.requests = []
 
-    def test_writes(self):
-        for method, suffix in [("POST", ":append"), ("PUT", "")]:
-            result = self.client.request(method, URL, json=DATA)
-            self.assertEqual(result.status_code, 200)
-            args, kwargs = self.request.call_args
-            self.assertEqual(args, (method, TARGET + suffix))
-            self.assertEqual(kwargs["json"], DATA)
-            params = {"valueInputOption": "RAW"}
-            if method == "POST":
-                params["insertDataOption"] = "INSERT_ROWS"
-            self.assertEqual(kwargs["params"], params)
+        async def send(_, request):
+            self.requests.append(request)
+            if request.url.host == "www.googleapis.com":
+                if request.url.params.get("pageToken") == "more":
+                    return httpx2.Response(
+                        200, json={"files": [{"id": "2", "name": "B"}]}
+                    )
+                return httpx2.Response(
+                    200,
+                    json={
+                        "files": [
+                            {"id": "1", "name": "A", "capabilities": {"canEdit": True}}
+                        ],
+                        "nextPageToken": "more",
+                    },
+                )
+            return await transport.handle_async_request(request)
 
-    def test_invalid_input(self):
-        for values in ([], [[]], [{"bad": 1}], [[{}]]):
-            self.assertEqual(
-                self.client.put(URL, json={"values": values}).status_code, 422
+        self.enterContext(
+            patch.object(httpx2.AsyncHTTPTransport, "handle_async_request", send)
+        )
+        self.enterContext(
+            patch.object(
+                Credentials,
+                "from_authorized_user_file",
+                return_value=Credentials("gateway-secret"),
             )
-        self.request.assert_not_called()
+        )
+        self.client = self.enterContext(
+            TestClient(
+                create_app(),
+                headers={
+                    "accept": "application/json, text/event-stream",
+                    "authorization": "Bearer caller",
+                    "x-goog-user-project": "untrusted",
+                },
+            )
+        )
 
-    def test_failures(self):
-        self.response.status_code = 403
-        self.assertEqual(self.client.get(URL).status_code, 403)
-        self.request.side_effect = requests.Timeout()
-        self.assertEqual(self.client.get(URL).status_code, 504)
+    def rpc(self, method, params):
+        response = self.client.post(
+            URL, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertNotIn("gateway-secret", response.text)
+        data = next(
+            line[6:] for line in response.text.splitlines() if line.startswith("data: ")
+        )
+        message = json.loads(data)
+        self.assertNotIn("error", message)
+        return message["result"], response.headers
 
-    def test_list_spreadsheets(self):
-        self.response.json.side_effect = [
+    def test_google_mcp(self):
+        _, headers = self.rpc(
+            "initialize",
             {
-                "nextPageToken": "next",
-                "files": [
-                    {"id": "a", "name": "Budget", "capabilities": {"canEdit": True}}
-                ],
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "codex", "version": "1"},
             },
-            {
-                "files": [
-                    {"id": "b", "name": "Expenses", "capabilities": {"canEdit": False}}
-                ]
-            },
-        ]
+        )
+        self.client.headers["mcp-session-id"] = headers["mcp-session-id"]
+        self.client.headers["mcp-protocol-version"] = "2025-06-18"
+        response = self.client.post(
+            URL, json={"jsonrpc": "2.0", "method": "notifications/initialized"}
+        )
+        self.assertEqual(response.status_code, 202)
+        listing, _ = self.rpc("tools/list", {})
         self.assertEqual(
-            self.client.get("/spreadsheets").json(),
+            {t["name"] for t in listing["tools"]}, {"get_values", "list_spreadsheets"}
+        )
+        result, _ = self.rpc(
+            "tools/call", {"name": "get_values", "arguments": {"spreadsheet_id": "123"}}
+        )
+        self.assertEqual(result["content"][0]["text"], "data from 123")
+        result, _ = self.rpc(
+            "tools/call", {"name": "list_spreadsheets", "arguments": {}}
+        )
+        self.assertEqual(
+            result["structuredContent"]["result"],
             [
-                {"id": "a", "name": "Budget", "canEdit": True},
-                {"id": "b", "name": "Expenses", "canEdit": False},
+                {"id": "1", "name": "A", "canEdit": True},
+                {"id": "2", "name": "B", "canEdit": False},
             ],
         )
-        first, second = self.request.call_args_list
-        self.assertEqual(
-            first.args, ("GET", "https://www.googleapis.com/drive/v3/files")
-        )
-        params = first.kwargs["params"]
-        self.assertIn("trashed = false", params["q"])
-        self.assertIn("application/vnd.google-apps.spreadsheet", params["q"])
-        self.assertNotIn("pageToken", params)
-        self.assertEqual(second.kwargs["params"]["pageToken"], "next")
-
-    def test_empty_and_incomplete_search(self):
-        self.response.json.side_effect = [{"files": []}, {"incompleteSearch": True}]
-        self.assertEqual(self.client.get("/spreadsheets").json(), [])
-        self.assertEqual(self.client.get("/spreadsheets").status_code, 502)
-
-    def test_create_sheet(self):
-        properties = {"sheetId": 42, "title": "Laptop Offers"}
-        self.response.json.return_value = {
-            "replies": [{"addSheet": {"properties": properties}}]
-        }
-        result = self.client.post(
-            "/spreadsheets/test-id/sheets", json={"title": " Laptop Offers "}
-        )
-        self.assertEqual(result.status_code, 201)
-        self.assertEqual(result.json(), {"id": 42, "title": "Laptop Offers"})
-        args, kwargs = self.request.call_args
-        self.assertEqual(
-            args,
-            (
-                "POST",
-                "https://sheets.googleapis.com/v4/spreadsheets/test-id:batchUpdate",
-            ),
-        )
-        self.assertEqual(
-            kwargs["json"],
-            {"requests": [{"addSheet": {"properties": {"title": "Laptop Offers"}}}]},
-        )
-
-    def test_invalid_sheet_title(self):
-        for body in ({}, {"title": "   "}, {"title": "x" * 101}, {"title": 42}):
-            result = self.client.post("/spreadsheets/test-id/sheets", json=body)
-            self.assertEqual(result.status_code, 422)
-        self.request.assert_not_called()
-
-    def test_create_sheet_rejected(self):
-        for status in (400, 403, 404):
-            self.response.status_code = status
-            result = self.client.post(
-                "/spreadsheets/test-id/sheets", json={"title": "Offers"}
+        for request in self.requests:
+            self.assertIn(
+                str(request.url).split("?")[0], {google.SHEETS_MCP, google.DRIVE_FILES}
             )
-            self.assertEqual(result.status_code, status)
+            self.assertEqual(request.headers["authorization"], "Bearer gateway-secret")
+            self.assertNotIn("x-goog-user-project", request.headers)
 
-    def test_list_sheets(self):
-        self.response.json.return_value = {
-            "sheets": [{"properties": {"sheetId": 0, "title": "First"}}]
-        }
-        self.assertEqual(
-            self.client.get("/spreadsheets/test-id/sheets").json(),
-            [{"id": 0, "title": "First"}],
-        )
-        self.assertEqual(
-            self.request.call_args.args,
-            ("GET", "https://sheets.googleapis.com/v4/spreadsheets/test-id"),
-        )
-        self.assertEqual(
-            self.request.call_args.kwargs["params"]["fields"],
-            "sheets(properties(sheetId,title))",
-        )
+    def test_no_other_routes(self):
+        for path in [
+            "/auth/callback",
+            "/mcp",
+            "/google/token",
+            "/spreadsheets",
+            "/github/mcp",
+        ]:
+            self.assertEqual(self.client.get(path).status_code, 404)
+        self.assertFalse(self.requests)
+
+
+class OAuthTest(unittest.IsolatedAsyncioTestCase):
+    async def test_refresh_and_rejection(self):
+        auth = google.GoogleAuth()
+        auth.credentials = Credentials(None)
+        calls = []
+
+        def refresh(request):
+            auth.credentials.token = "new"
+
+        def reject(request):
+            calls.append(request.headers["authorization"])
+            return httpx2.Response(401)
+
+        with patch.object(auth.credentials, "refresh", side_effect=refresh) as renew:
+            async with httpx2.AsyncClient(
+                auth=auth, transport=httpx2.MockTransport(reject)
+            ) as client:
+                await asyncio.gather(
+                    *(asyncio.to_thread(auth._access_token) for _ in range(5))
+                )
+                renew.assert_called_once()
+                response = await client.post(google.SHEETS_MCP)
+                self.assertEqual(response.status_code, 401)
+                self.assertEqual(calls, ["Bearer new"])
+                self.assertIsNone(auth.credentials.token)
+                await client.get(google.DRIVE_FILES)
+                self.assertEqual(renew.call_count, 2)
+
+    def test_login_saves_only_offline_credentials(self):
+        with (
+            TemporaryDirectory() as directory,
+            patch.object(login, "OUTPUT", Path(directory) / "google.json"),
+            patch.object(login.InstalledAppFlow, "from_client_secrets_file") as create,
+        ):
+            flow = create.return_value
+            flow.run_local_server.return_value = Credentials(
+                "short-lived",
+                refresh_token="long-lived",
+                client_id="id",
+                client_secret="secret",
+                scopes=login.SCOPES,
+            )
+            login.login("client.json")
+            stored = Credentials.from_authorized_user_file(login.OUTPUT)
+            self.assertIsNone(stored.token)
+            self.assertEqual(stored.refresh_token, "long-lived")
+            self.assertEqual(stored.scopes, login.SCOPES)
+            flow.run_local_server.return_value = Credentials("no-refresh")
+            with self.assertRaises(RuntimeError):
+                login.login("client.json")
+            self.assertEqual(
+                Credentials.from_authorized_user_file(login.OUTPUT).refresh_token,
+                "long-lived",
+            )

@@ -1,63 +1,75 @@
-# Google Sheets API
+# MCP gateway
 
-Start the service from the repository root with `docker compose up -d --build google-api`.
-Compose mounts
-`google-api/google-cloud-key.json` read-only at `/app/google-cloud-key.json`.
-Enable the Google Sheets and Google Drive APIs for the service account's project and share each
-spreadsheet with the key's `client_email` as an Editor for writes or Viewer for reads.
-No caller authentication is required. Any caller that can reach the service can use
-the service account's Sheets permissions. Keep the network restricted to trusted containers.
+The Compose service keeps the name `google-api`. Codex reads
+[config.toml](config.toml) at `/etc/codex/config.toml` in the agents container.
+The only configured server is `google_sheets`, using Streamable HTTP at
+`http://google-api:8000/google/mcp`. No gateway port is published.
 
-Use `http://google-api:8000` from the Compose network. No host port is published.
-The service needs outbound HTTPS for Google authentication and Sheets requests.
+The gateway uses FastMCP to proxy Google's [Sheets MCP tools](https://developers.google.com/workspace/sheets/api/reference/mcp)
+at `https://sheetsmcp.googleapis.com/mcp/v1self`. This is Google's self-mode
+endpoint for clients without interactive approval prompts. Google policies
+can still block actions. A local `list_spreadsheets` tool uses Drive metadata
+to find file IDs and edit permissions. The old REST endpoints and XLSX export
+have been removed.
 
-## Examples
+## Authorize Google once
 
-Run these commands from a container on that network with curl installed.
-Discover spreadsheet IDs and tab titles first. Drive discovery uses the read-only
-metadata scope and follows all result pages. It lists Google Sheets files outside
-the trash. The file-level `canEdit` flag does not override protected ranges.
-For values requests, use A1 notation and URL-encode spaces and other special characters.
+**Choose the account carefully.** Any caller on the private network can use
+the tools with the authorized account's permissions. A personal account can
+expose more files than the previous service account. For comparable isolation,
+use a dedicated Google account with only the intended sheets shared to it.
+Keep the gateway on a trusted network.
 
-```sh
-base="http://google-api:8000/spreadsheets"
+1. Follow [Google's Sheets MCP setup](https://developers.google.com/workspace/sheets/api/guides/configure-mcp-server).
+   Enable the Sheets API, Sheets MCP API and Drive API. Use an OAuth client
+   with **Use this client for an AI-powered agent** enabled. Allow the
+   `spreadsheets` and `drive.metadata.readonly` scopes. Add the account as a
+   test user if required.
+2. Download the OAuth client JSON to a private location outside the repository.
+   Use a desktop client with loopback redirects or a web client with the exact
+   redirect URI `http://127.0.0.1:8001/`. The old `google-cloud-key.json`
+   service-account key cannot be used for this flow.
+3. On a computer with a browser, from this directory in a Python 3.12 virtual
+   environment, run the following with the actual client file path.
 
-# List files with id, name and canEdit
-curl -fsS "$base"
+   ```sh
+   python -m pip install -r requirements-login.txt
+   python login.py /private/path/client_secret.json
+   ```
 
-# Set SPREADSHEET_ID to a returned file id and list tabs with id and title
-curl -fsS "$base/$SPREADSHEET_ID/sheets"
+   The temporary loopback listener closes after authorization. The helper
+   writes `credentials/google.json` with the refresh token and client details.
+   Keep this file private. For a remote server, securely copy only that file
+   to `google-api/credentials/google.json` on the Docker host. Restrict its
+   permissions to the operator and gateway. Never put it in a job workspace.
+4. From the repository root, rebuild the services and check Codex configuration.
 
-# Optional. Create a blank tab if needed. HTTP 201 returns its id and title.
-curl -fsS -X POST "$base/$SPREADSHEET_ID/sheets" -H 'Content-Type: application/json' \
-  -d '{"title":"Laptop Offers"}'
+   ```sh
+   docker compose up -d --build
+   docker compose exec agents codex mcp get google_sheets
+   ```
 
-# Substitute the returned tab title for Sheet1 below
-url="$base/$SPREADSHEET_ID/values"
+   Check live access with a read-only job asking Codex to call
+   `list_spreadsheets` and `get_spreadsheet` for a known file. The configuration
+   check alone does not verify Google's permissions.
 
-# Read rows as JSON
-curl -fsS "$url?range=Sheet1!A1:B20"
+Only the gateway mounts the credentials directory, read-only. Access tokens
+are cached in memory and refreshed on demand. A 401 invalidates the cached
+token for the next request. The gateway does not retry the failed write.
+If consent expires or is revoked, run the helper again, replace the file
+and run `docker compose restart google-api`. There are no login, callback or
+token routes in the running gateway.
 
-# Download the displayed values as a single-sheet Excel workbook
-curl -fsS "$url?range=Sheet1!A1:B20&format=xlsx" -o data.xlsx
+## Add an integration
 
-# Append rows after the table in columns A and B
-curl -fsS -H 'Content-Type: application/json' -X POST \
-  "$url?range=Sheet1!A:B" -d '{"values":[["Alice",10],["Bob",20]]}'
+Create a module in `routes/` following [google-mcp.py](routes/google-mcp.py).
+Use `gateway.mcp_proxy` with a fixed HTTPS endpoint and the provider's
+`httpx2.Auth` implementation. Return the server's HTTP app at `/mcp`, register
+its prefix in `app.py`, and add its internal URL to `config.toml`. Mount any
+additional secrets only in the gateway. Rebuild and restart after changes.
 
-# Replace the value in B2
-curl -fsS -H 'Content-Type: application/json' -X PUT \
-  "$url?range=Sheet1!B2" -d '{"values":[[15]]}'
-```
+## Local tests
 
-Writes use RAW input. Strings stay literal, including text beginning with an equals sign.
-Use JSON null to skip a cell and an empty string to clear it. A POST retry can
-duplicate rows if Google completed the first request before a timeout.
-Excel downloads contain displayed values only. Original formatting and formulas
-are omitted. Use bounded ranges because the workbook is assembled in memory.
-
-## Tests
-
-From this directory with Python 3.12 and a virtual environment activated, run
+From this directory with a Python virtual environment active, run
 `python -m pip install -r requirements-test.txt` and `python -m unittest -v`.
-Tests mock Google requests and require no key.
+Tests use a simulated upstream and temporary credentials.

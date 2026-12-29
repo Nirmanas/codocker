@@ -41,6 +41,9 @@ If the server starts successfully, you'll see the following output:
 
 ## Docker Compose
 
+For Google Sheets jobs, [authorize the MCP gateway](google-api/README.md)
+before starting Compose. Only the gateway loads Google credentials.
+
 Set `API_KEY` in `.env` or in your shell before starting the service.
 
 ```sh
