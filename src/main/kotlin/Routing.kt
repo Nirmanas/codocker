@@ -25,6 +25,11 @@ import nb.api.data.requests.SubmitJobRequest
 import nb.api.data.responses.*
 import nb.api.jobs.JobRunner
 import nb.api.jobs.JobStore
+import nb.api.libs.API_PATH
+import nb.api.libs.JOBS_PATH
+import nb.api.libs.LOGIN_PATH
+import nb.api.libs.LOGIN_STATUS_PATH
+import nb.api.libs.jobPath
 import org.bouncycastle.util.Arrays.constantTimeAreEqual
 import java.nio.file.Path
 import java.security.MessageDigest
@@ -64,13 +69,11 @@ fun Application.module() {
         }
     }
     routing {
-        route("/api") {
-            get {
-                call.respondText { "API v. $apiVer" }
-            }
-            authenticate {
-                agentRoutes(jobs, loginManager)
-            }
+        get(API_PATH) {
+            call.respondText { "API v. $apiVer" }
+        }
+        authenticate {
+            agentRoutes(jobs, loginManager)
         }
     }
     launch(Dispatchers.IO) {
@@ -104,24 +107,24 @@ private suspend fun ApplicationCall.receiveJob(): SubmitJobRequest? {
 }
 
 private fun Route.agentRoutes(jobs: JobStore, loginManager: LoginManager) {
-    route("/codex/login") {
-        get {
-            call.response.header(HttpHeaders.CacheControl, "no-store")
-            call.response.header(HttpHeaders.Location, "${call.request.path().trimEnd('/')}/status")
-            val state = loginManager.login()
-            val statusCode = if (state.active) HttpStatusCode.Accepted else HttpStatusCode.OK
-            call.respond(statusCode, LoginResponse(state))
-        }
-        get("/status") {
-            call.response.header(HttpHeaders.CacheControl, "no-store")
-            call.respond(LoginResponse(loginManager.currentState()))
-        }
+    get(LOGIN_PATH) {
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+        call.response.header(HttpHeaders.Location, LOGIN_STATUS_PATH)
+        val state = loginManager.login()
+        val statusCode = if (state.active) HttpStatusCode.Accepted else HttpStatusCode.OK
+        call.respond(statusCode, LoginResponse(state))
     }
-    route("/agents/jobs") {
+
+    get(LOGIN_STATUS_PATH) {
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+        call.respond(LoginResponse(loginManager.currentState()))
+    }
+
+    route(JOBS_PATH) {
         post {
             val request = call.receiveJob() ?: return@post
             val jobId = jobs.enqueue(request.payload, request.options)
-            call.response.header(HttpHeaders.Location, "${call.request.path().trimEnd('/')}/$jobId")
+            call.response.header(HttpHeaders.Location, jobPath(jobId))
             call.respond(HttpStatusCode.Accepted, JobAcceptedResponse(jobId, request.options))
         }
 
@@ -148,8 +151,7 @@ private fun Route.agentRoutes(jobs: JobStore, loginManager: LoginManager) {
             post {
                 val request = call.receiveJob() ?: return@post
                 val schedule = jobs.enqueueDaily(request.payload, request.options)
-                val jobsPath = call.request.path().trimEnd('/').substringBeforeLast('/')
-                call.response.header(HttpHeaders.Location, "$jobsPath/${schedule.jobId}")
+                call.response.header(HttpHeaders.Location, jobPath(schedule.jobId))
                 call.respond(HttpStatusCode.Accepted, DailyJobAcceptedResponse(schedule, request.options))
             }
 

@@ -78,6 +78,9 @@ class ServerTest {
                     Json.parseToJsonElement("""{"status":"idle","active":false,"authorized":false,"loginLink":null,"output":""}"""),
                     Json.parseToJsonElement(login.bodyAsText()),
                 )
+
+                val loginResponse = client.get("/api/codex/login") { bearerAuth(apiKey) }
+                assertEquals("/api/codex/login/status", loginResponse.headers[HttpHeaders.Location])
             }
         } finally {
             directory.toFile().deleteRecursively()
