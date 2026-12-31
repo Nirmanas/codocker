@@ -26,29 +26,29 @@ class Processor<T : Clone<T>>(state: T) {
         }
     }
 
-    private suspend fun run(process: ProcessBuilder): Int = coroutineScope {
-        val start = process.start()
+    private suspend fun run(processBuilder: ProcessBuilder): Int = coroutineScope {
+        val process = processBuilder.start()
         try {
-            start.outputStream.close()
-            val reader = launch {
-                start.inputStream.bufferedReader(Charsets.UTF_8).use { input ->
+            process.outputStream.close()
+            val outputReader = launch {
+                process.inputStream.bufferedReader(Charsets.UTF_8).use { input ->
                     val buffer = CharArray(1024)
                     while (true) {
-                        val count = input.read(buffer)
-                        if (count == -1) break
-                        val chunk = String(buffer, 0, count)
+                        val charsRead = input.read(buffer)
+                        if (charsRead == -1) break
+                        val chunk = String(buffer, 0, charsRead)
                         currentState.update { it.copy(chunk) }
                     }
                 }
             }
-            val exitCode = runInterruptible { start.waitFor() }
-            reader.join()
+            val exitCode = runInterruptible { process.waitFor() }
+            outputReader.join()
             exitCode
         } finally {
             withContext(NonCancellable + Dispatchers.IO) {
-                if (start.isAlive) {
-                    start.descendants().use { children -> children.forEach { it.destroyForcibly() } }
-                    start.destroyForcibly().waitFor()
+                if (process.isAlive) {
+                    process.descendants().use { children -> children.forEach { it.destroyForcibly() } }
+                    process.destroyForcibly().waitFor()
                 }
             }
         }

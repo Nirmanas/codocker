@@ -4,8 +4,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 import kotlinx.serialization.json.jsonObject
 import org.sqlite.SQLiteConfig
 import org.sqlite.SQLiteDataSource
@@ -17,11 +15,6 @@ import java.time.Clock
 import java.time.Instant
 import java.time.ZoneId
 import java.util.UUID
-
-internal data class Job(val id: String, val status: String, val createdAt: String, val options: JobOptions)
-internal data class QueuedJob(val id: String, val payload: String, val options: JobOptions)
-internal data class DailyJobSchedule(val id: String, val jobId: String, val nextRunAt: Instant)
-internal data class DailyJob(val id: String, val payload: JsonObject, val nextRunAt: Instant, val options: JobOptions)
 
 internal class JobStore(databasePath: Path, val defaults: JobOptions, private val clock: Clock = Clock.systemUTC()) {
     private val dataSource = SQLiteDataSource(SQLiteConfig().apply { setBusyTimeout(5_000) }).apply {
@@ -54,9 +47,9 @@ internal class JobStore(databasePath: Path, val defaults: JobOptions, private va
                     val columns = statement.executeQuery("PRAGMA table_info($table)").use { rows ->
                         buildSet { while (rows.next()) add(rows.getString("name")) }
                     }
-                    val required = if (table == "jobs") listOf("schedule_id", "model", "reasoning_effort")
+                    val requiredColumns = if (table == "jobs") listOf("schedule_id", "model", "reasoning_effort")
                         else listOf("model", "reasoning_effort")
-                    for (column in required - columns) {
+                    for (column in requiredColumns - columns) {
                         statement.executeUpdate("ALTER TABLE $table ADD COLUMN $column TEXT")
                     }
                     // Older queues and schedules had only server-wide settings.
@@ -81,36 +74,32 @@ internal class JobStore(databasePath: Path, val defaults: JobOptions, private va
 
     suspend fun enqueueDaily(payload: JsonObject, options: JobOptions = defaults): DailyJobSchedule = withContext(Dispatchers.IO) {
         val scheduleId = UUID.randomUUID().toString()
-        val serialized = payload.toString()
+        val serializedPayload = payload.toString()
         val now = clock.instant()
-        val nextRunAt = nextDayStart(now)
+        val nextRunAt = nextDailyRunAt(now)
         transaction { connection ->
             connection.prepareStatement("INSERT INTO daily_jobs (id, payload, next_run_at_ms, model, reasoning_effort) VALUES (?, ?, ?, ?, ?)").use { statement ->
                 statement.setString(1, scheduleId)
-                statement.setString(2, serialized)
+                statement.setString(2, serializedPayload)
                 statement.setLong(3, nextRunAt.toEpochMilli())
                 statement.setString(4, options.model)
                 statement.setString(5, options.reasoningEffort)
                 statement.executeUpdate()
             }
-            DailyJobSchedule(scheduleId, connection.insertJob(serialized, now, options, scheduleId), nextRunAt)
+            DailyJobSchedule(scheduleId, connection.insertJob(serializedPayload, now, options, scheduleId), nextRunAt)
         }
     }
 
-    suspend fun listOnce(): List<JsonObject> = withContext(Dispatchers.IO) {
+    suspend fun listOnce(): List<Job> = withContext(Dispatchers.IO) {
         dataSource.connection.use { connection ->
             connection.createStatement().use { statement ->
                 statement.executeQuery(
                     "SELECT id, status, created_at, payload, model, reasoning_effort FROM jobs WHERE schedule_id IS NULL ORDER BY created_at DESC"
                 ).use { rows ->
                     buildList {
-                        while (rows.next()) add(buildJsonObject {
-                            put("id", rows.getString("id"))
-                            putOptions(rows.options())
-                            put("status", rows.getString("status"))
-                            put("createdAt", rows.getString("created_at"))
-                            put("payload", Json.parseToJsonElement(rows.getString("payload")))
-                        })
+                        while (rows.next()) {
+                            add(rows.job(Json.parseToJsonElement(rows.getString("payload")).jsonObject))
+                        }
                     }
                 }
             }
@@ -156,10 +145,10 @@ internal class JobStore(databasePath: Path, val defaults: JobOptions, private va
 
     fun enqueueDueDailyJobs() {
         val now = clock.instant()
-        val nextDayMillis = nextDayStart(now).toEpochMilli()
+        val nextRunAtMillis = nextDailyRunAt(now).toEpochMilli()
         transaction { connection ->
             // Queue one run per due schedule and move it to the next local 8 hour.
-            val payloads = connection.prepareStatement(
+            val dueSchedules = connection.prepareStatement(
                 """
                 UPDATE daily_jobs
                 SET next_run_at_ms = ?
@@ -167,13 +156,15 @@ internal class JobStore(databasePath: Path, val defaults: JobOptions, private va
                 RETURNING id, payload, model, reasoning_effort
                 """.trimIndent()
             ).use { statement ->
-                statement.setLong(1, nextDayMillis)
+                statement.setLong(1, nextRunAtMillis)
                 statement.setLong(2, now.toEpochMilli())
                 statement.executeQuery().use { rows ->
                     buildList { while (rows.next()) add(rows.queuedJob()) }
                 }
             }
-            payloads.forEach { job -> connection.insertJob(job.payload, now, job.options, job.id) }
+            dueSchedules.forEach { schedule ->
+                connection.insertJob(schedule.payload, now, schedule.options, schedule.id)
+            }
         }
     }
 
@@ -204,6 +195,9 @@ internal class JobStore(databasePath: Path, val defaults: JobOptions, private va
             throw error
         }
     }
+
+    private fun ResultSet.job(payload: JsonObject? = null) =
+        Job(getString("id"), getString("status"), getString("created_at"), options(), payload)
 
     private fun ResultSet.options() = JobOptions(getString("model"), getString("reasoning_effort"))
 
@@ -238,7 +232,7 @@ internal class JobStore(databasePath: Path, val defaults: JobOptions, private va
             connection.prepareStatement("SELECT id, status, created_at, model, reasoning_effort FROM jobs WHERE id = ?").use { statement ->
                 statement.setString(1, id)
                 statement.executeQuery().use { rows ->
-                    if (rows.next()) Job(rows.getString("id"), rows.getString("status"), rows.getString("created_at"), rows.options())
+                    if (rows.next()) rows.job()
                     else null
                 }
             }
@@ -248,7 +242,7 @@ internal class JobStore(databasePath: Path, val defaults: JobOptions, private va
     private companion object {
         val DAILY_JOB_ZONE: ZoneId = ZoneId.of("Europe/Vilnius")
 
-        fun nextDayStart(now: Instant): Instant {
+        fun nextDailyRunAt(now: Instant): Instant {
             val tomorrow = now.atZone(DAILY_JOB_ZONE).toLocalDate().plusDays(1)
             return tomorrow.atStartOfDay(DAILY_JOB_ZONE).withHour(8).toInstant()
         }

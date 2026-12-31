@@ -2,12 +2,14 @@ package nb.api
 
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.serialization.kotlinx.json.DefaultJson
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.*
 import io.ktor.server.auth.Authentication
 import io.ktor.server.auth.UserIdPrincipal
 import io.ktor.server.auth.authenticate
 import io.ktor.server.auth.bearer
+import io.ktor.server.plugins.BadRequestException
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.request.*
 import io.ktor.server.response.*
@@ -16,13 +18,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.modules.SerializersModule
 import nb.api.config.CodexConfig
-import nb.api.jobs.JobOptions
-import nb.api.jobs.putOptions
+import nb.api.data.requests.SubmitJobRequest
+import nb.api.data.responses.*
 import nb.api.jobs.JobRunner
 import nb.api.jobs.JobStore
 import org.bouncycastle.util.Arrays.constantTimeAreEqual
@@ -44,7 +44,13 @@ fun Application.module() {
         ?: databasePath.toAbsolutePath().resolveSibling("job-workspaces")
     val codexExecutable = environment.config.propertyOrNull("jobs.codexExecutable")?.getString() ?: "codex"
     val loginManager = LoginManager(this, codexExecutable)
-    install(ContentNegotiation) { json() }
+    install(ContentNegotiation) {
+        json(Json(DefaultJson) {
+            serializersModule = SerializersModule {
+                contextual(SubmitJobRequest::class, SubmitJobRequest.Serializer(codexConfig.defaults))
+            }
+        })
+    }
     install(Authentication) {
         bearer {
             realm = "agents"
@@ -86,11 +92,13 @@ fun Application.module() {
 private fun tokenDigest(token: String): ByteArray =
     MessageDigest.getInstance("SHA-256").digest(token.encodeToByteArray())
 
-private suspend fun ApplicationCall.resolveOptions(jobs: JobStore, payload: JsonObject): JobOptions? {
+private suspend fun ApplicationCall.receiveJob(): SubmitJobRequest? {
     return try {
-        jobs.defaults.resolve(payload)
-    } catch (error: IllegalArgumentException) {
-        respond(HttpStatusCode.BadRequest, buildJsonObject { put("error", error.message) })
+        receive<SubmitJobRequest>()
+    } catch (error: BadRequestException) {
+        val validationError = generateSequence<Throwable>(error) { it.cause }
+            .filterIsInstance<SubmitJobRequest.ValidationError>().firstOrNull()
+        respond(HttpStatusCode.BadRequest, ErrorResponse(validationError?.message ?: "Expected a JSON object"))
         null
     }
 }
@@ -100,71 +108,54 @@ private fun Route.agentRoutes(jobs: JobStore, loginManager: LoginManager) {
         get {
             call.response.header(HttpHeaders.CacheControl, "no-store")
             call.response.header(HttpHeaders.Location, "${call.request.path().trimEnd('/')}/status")
-            val status = loginManager.login()
-            call.respond(if (status.active) HttpStatusCode.Accepted else HttpStatusCode.OK, status.toJson())
+            val state = loginManager.login()
+            val statusCode = if (state.active) HttpStatusCode.Accepted else HttpStatusCode.OK
+            call.respond(statusCode, LoginResponse(state))
         }
         get("/status") {
             call.response.header(HttpHeaders.CacheControl, "no-store")
-            call.respond(loginManager.getStatus().toJson())
+            call.respond(LoginResponse(loginManager.currentState()))
         }
     }
     route("/agents/jobs") {
         post {
-            val payload = call.receive<JsonObject>()
-            val options = call.resolveOptions(jobs, payload) ?: return@post
-            val id = jobs.enqueue(payload, options)
-            call.response.header(HttpHeaders.Location, "${call.request.path().trimEnd('/')}/$id")
-            call.respond(HttpStatusCode.Accepted, buildJsonObject {
-                put("id", id)
-                putOptions(options)
-            })
+            val request = call.receiveJob() ?: return@post
+            val jobId = jobs.enqueue(request.payload, request.options)
+            call.response.header(HttpHeaders.Location, "${call.request.path().trimEnd('/')}/$jobId")
+            call.respond(HttpStatusCode.Accepted, JobAcceptedResponse(jobId, request.options))
         }
 
         get("/options") {
-            call.respond(jobs.defaults.catalog())
+            call.respond(JobOptionsResponse(jobs.defaults))
         }
 
         get {
             call.response.header(HttpHeaders.CacheControl, "no-store")
-            call.respond(JsonArray(jobs.listOnce()))
+            call.respond(jobs.listOnce().map(::JobResponse))
         }
 
         delete("/{id}") {
-            val id = call.pathParameters["id"]!!
-            val status = when {
-                jobs.deleteOnce(id) -> HttpStatusCode.NoContent
-                jobs.find(id)?.status == "running" -> HttpStatusCode.Conflict
+            val jobId = call.pathParameters["id"]!!
+            val statusCode = when {
+                jobs.deleteOnce(jobId) -> HttpStatusCode.NoContent
+                jobs.find(jobId)?.status == "running" -> HttpStatusCode.Conflict
                 else -> HttpStatusCode.NotFound
             }
-            call.respond(status)
+            call.respond(statusCode)
         }
 
         route("/daily") {
             post {
-                val payload = call.receive<JsonObject>()
-                val options = call.resolveOptions(jobs, payload) ?: return@post
-                val schedule = jobs.enqueueDaily(payload, options)
-                val jobCollection = call.request.path().trimEnd('/').substringBeforeLast('/')
-                call.response.header(HttpHeaders.Location, "$jobCollection/${schedule.jobId}")
-                call.respond(HttpStatusCode.Accepted, buildJsonObject {
-                    put("scheduleId", schedule.id)
-                    put("jobId", schedule.jobId)
-                    putOptions(options)
-                    put("nextRunAt", schedule.nextRunAt.toString())
-                })
+                val request = call.receiveJob() ?: return@post
+                val schedule = jobs.enqueueDaily(request.payload, request.options)
+                val jobsPath = call.request.path().trimEnd('/').substringBeforeLast('/')
+                call.response.header(HttpHeaders.Location, "$jobsPath/${schedule.jobId}")
+                call.respond(HttpStatusCode.Accepted, DailyJobAcceptedResponse(schedule, request.options))
             }
 
             get {
-                val schedules = jobs.listDaily().map { schedule ->
-                    buildJsonObject {
-                        put("scheduleId", schedule.id)
-                        put("payload", schedule.payload)
-                        putOptions(schedule.options)
-                        put("nextRunAt", schedule.nextRunAt.toString())
-                    }
-                }
                 call.response.header(HttpHeaders.CacheControl, "no-store")
-                call.respond(JsonArray(schedules))
+                call.respond(jobs.listDaily().map(::DailyJobResponse))
             }
 
             delete("/{scheduleId}") {
@@ -181,22 +172,7 @@ private fun Route.agentRoutes(jobs: JobStore, loginManager: LoginManager) {
                 return@get
             }
 
-            call.respond(buildJsonObject {
-                put("id", job.id)
-                put("status", job.status)
-                putOptions(job.options)
-                put("createdAt", job.createdAt)
-            })
+            call.respond(JobResponse(job))
         }
     }
-}
-
-private fun LoginStatus.toJson() = buildJsonObject {
-    put("status", status)
-    put("active", active)
-    put("authorized", authorized)
-    put("loginLink", loginLink)
-    put("output", output)
-    exitCode?.let { put("exitCode", it) }
-    error?.let { put("error", it) }
 }

@@ -24,14 +24,6 @@ class DailyJobStoreTest {
     private val defaults = JobOptions("gpt-6.2-sol", "medium")
 
     @Test
-    fun `omitted options use independent defaults`() {
-        val configured = JobOptions("gpt-6-luna", "low")
-        assertEquals(configured, configured.resolve(buildJsonObject {}))
-        assertEquals(JobOptions("gpt-6-sol", "low"), configured.resolve(buildJsonObject { put("model", "gpt-6-sol") }))
-        assertEquals(JobOptions("gpt-6-luna", "high"), configured.resolve(buildJsonObject { put("reasoningEffort", "high") }))
-    }
-
-    @Test
     fun `existing jobs survive migration and running jobs cannot be removed`() = runBlocking {
         val directory = createTempDirectory()
         try {

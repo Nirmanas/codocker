@@ -40,6 +40,51 @@ class ServerTest {
     private val apiKey = "test-api-key"
 
     @Test
+    fun `submission uses configured defaults without changing the original payload`() {
+        val directory = createTempDirectory()
+        try {
+            testApplication {
+                configureTestServer(directory.resolve("jobs.db"), JobOptions("gpt-6-luna", "low"))
+                val root = "/api/agents/jobs"
+                val payload = """{"metadata":{"tags":["custom"]},"reasoningEffort":"high"}"""
+                for ((endpoint, body) in listOf(root to payload, "$root/daily" to "{}")) {
+                    val response = client.post(endpoint) {
+                        bearerAuth(apiKey)
+                        contentType(ContentType.Application.Json)
+                        setBody(body)
+                    }
+                    assertEquals(HttpStatusCode.Accepted, response.status)
+                    val result = Json.parseToJsonElement(response.bodyAsText()).jsonObject
+                    assertEquals("gpt-6-luna", result.getValue("model").jsonPrimitive.content)
+                    assertEquals(if (endpoint == root) "high" else "low", result.getValue("reasoningEffort").jsonPrimitive.content)
+                    val list = client.get(endpoint) { bearerAuth(apiKey) }
+                    val entry = Json.parseToJsonElement(list.bodyAsText()).jsonArray.single().jsonObject
+                    assertEquals(Json.parseToJsonElement(body), entry["payload"])
+                }
+            }
+        } finally {
+            directory.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `idle login includes a null link and omits unavailable exit details`() {
+        val directory = createTempDirectory()
+        try {
+            testApplication {
+                configureTestServer(directory.resolve("jobs.db"))
+                val login = client.get("/api/codex/login/status") { bearerAuth(apiKey) }
+                assertEquals(
+                    Json.parseToJsonElement("""{"status":"idle","active":false,"authorized":false,"loginLink":null,"output":""}"""),
+                    Json.parseToJsonElement(login.bodyAsText()),
+                )
+            }
+        } finally {
+            directory.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun `options are authenticated and validated before storing either kind of job`() {
         val directory = createTempDirectory()
         try {
@@ -64,6 +109,9 @@ class ServerTest {
                             setBody(invalid)
                         }
                         assertEquals(HttpStatusCode.BadRequest, response.status)
+                        val message = Json.parseToJsonElement(response.bodyAsText()).jsonObject.getValue("error")
+                        assertTrue(message.jsonPrimitive.content.contains("model", ignoreCase = true) ||
+                            message.jsonPrimitive.content.contains("reasoningEffort"))
                     }
                     val accepted = client.post(endpoint) {
                         bearerAuth(apiKey)
@@ -73,6 +121,7 @@ class ServerTest {
                     assertEquals(HttpStatusCode.Accepted, accepted.status)
                     val listed = client.get(endpoint) { bearerAuth(apiKey) }
                     val detail = client.get(assertNotNull(accepted.headers[HttpHeaders.Location])) { bearerAuth(apiKey) }
+                    assertFalse("payload" in Json.parseToJsonElement(detail.bodyAsText()).jsonObject)
                     for (item in listOf(
                         Json.parseToJsonElement(accepted.bodyAsText()),
                         Json.parseToJsonElement(listed.bodyAsText()).jsonArray.single(),
@@ -283,15 +332,18 @@ class ServerTest {
         }
     }
 
-    private fun ApplicationTestBuilder.configureTestServer(database: Path) {
+    private fun ApplicationTestBuilder.configureTestServer(
+        database: Path,
+        defaults: JobOptions = JobOptions("gpt-6.2-sol", "medium"),
+    ) {
         environment {
             config = ApplicationConfig("application.yaml").mergeWith(
                 MapApplicationConfig(
                     "jobs.databasePath" to database.toString(),
                     "jobs.codexExecutable" to database.resolveSibling("missing-codex").toString(),
                     "auth.apiKey" to apiKey,
-                    "codex.model" to "gpt-6.2-sol",
-                    "codex.model_reasoning_effort" to "medium",
+                    "codex.model" to defaults.model,
+                    "codex.model_reasoning_effort" to defaults.reasoningEffort,
                 )
             )
         }

@@ -7,7 +7,7 @@ import kotlinx.coroutines.launch
 import nb.api.processes.Clone
 import nb.api.processes.Processor
 
-internal data class LoginStatus(
+internal data class LoginState(
     val status: String = "idle",
     val active: Boolean = false,
     val authorized: Boolean = false,
@@ -15,12 +15,12 @@ internal data class LoginStatus(
     val output: String = "",
     val exitCode: Int? = null,
     val error: String? = null,
-) : Clone<LoginStatus> {
-    override fun copy(item: String): LoginStatus {
-        val output = ANSI_ESCAPE.replace(output + item, "").takeLast(MAX_OUTPUT_LENGTH)
+) : Clone<LoginState> {
+    override fun copy(item: String): LoginState {
+        val updatedOutput = ANSI_ESCAPE.replace(output + item, "").takeLast(MAX_OUTPUT_LENGTH)
         return copy(
-            output = output,
-            loginLink = LOGIN_URL.find(output)?.value?.trimEnd('.', ',', ')') ?: loginLink,
+            output = updatedOutput,
+            loginLink = LOGIN_URL.find(updatedOutput)?.value?.trimEnd('.', ',', ')') ?: loginLink,
         )
     }
 
@@ -36,15 +36,15 @@ internal class LoginManager(
     private val codexExecutable: String,
 ) {
     private val lock = Any()
-    private val processor = Processor(LoginStatus())
-    private var state: LoginStatus
+    private val processor = Processor(LoginState())
+    private var state: LoginState
         get() = processor.state
         set(value) { processor.state = value }
 
-    fun login(): LoginStatus = synchronized(lock) {
+    fun login(): LoginState = synchronized(lock) {
         if (state.active || state.authorized) return@synchronized state
 
-        state = LoginStatus(status = "pending", active = true)
+        state = LoginState(status = "pending", active = true)
         scope.launch(Dispatchers.IO) {
             try {
                 val exitCode = runLogin()
@@ -73,7 +73,7 @@ internal class LoginManager(
         state
     }
 
-    fun getStatus(): LoginStatus = synchronized(lock) { state }
+    fun currentState(): LoginState = synchronized(lock) { state }
 
     private suspend fun runLogin(): Int? = processor.processStatus(
         ProcessBuilder(codexExecutable, "login", "--device-auth")
