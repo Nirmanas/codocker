@@ -6,6 +6,8 @@ services:
       - "127.0.0.1:6653:8080"
     environment:
       API_KEY: "${API_KEY:?Set API_KEY in .env or your environment}"
+      CODEX_MODEL: "${CODEX_MODEL:-gpt-6.2-sol}"
+      CODEX_MODEL_REASONING_EFFORT: "${CODEX_MODEL_REASONING_EFFORT:-medium}"
       CODEX_API_KEY:
       DISCORD_CHANNEL_ID: "${DISCORD_CHANNEL_ID:-}"
       DISCORD_BOT_TOKEN: "${DISCORD_BOT_TOKEN:-}"

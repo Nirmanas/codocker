@@ -9,8 +9,8 @@ auth:
   apiKey: "$?API_KEY"
 
 codex:
-  model: "gpt-6.2-sol"
-  model_reasoning_effort: "medium"
+  model: "$CODEX_MODEL:gpt-6.2-sol"
+  model_reasoning_effort: "$CODEX_MODEL_REASONING_EFFORT:medium"
 
 jobs:
   databasePath: "$JOBS_DATABASE_PATH:jobs.db"

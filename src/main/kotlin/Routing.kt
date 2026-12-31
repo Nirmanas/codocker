@@ -20,6 +20,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import nb.api.config.CodexConfig
 import nb.api.jobs.JobOptions
 import nb.api.jobs.putOptions
 import nb.api.jobs.JobRunner
@@ -35,15 +36,10 @@ fun Application.module() {
     val expectedToken = requireNotNull(
         environment.config.propertyOrNull("auth.apiKey")?.getString()?.takeIf { it.isNotBlank() }
     ) { "Set API_KEY before starting the server" }
-    val model = requireNotNull(
-        environment.config.propertyOrNull("codex.model")?.getString()?.takeIf { it.isNotBlank() }
-    ) { "Set codex.model before starting the server" }
-    val reasoningEffort = requireNotNull(
-        environment.config.propertyOrNull("codex.model_reasoning_effort")?.getString()?.takeIf { it.isNotBlank() }
-    ) { "Set codex.model_reasoning_effort before starting the server" }
+    val codexConfig = CodexConfig(environment.config)
     val expectedTokenDigest = tokenDigest(expectedToken)
     val databasePath = Path.of(environment.config.property("jobs.databasePath").getString())
-    val jobs = JobStore(databasePath, JobOptions(model, reasoningEffort))
+    val jobs = JobStore(databasePath, codexConfig.defaults)
     val workspaceRoot = environment.config.propertyOrNull("jobs.workspaceRoot")?.getString()?.let { Path.of(it) }
         ?: databasePath.toAbsolutePath().resolveSibling("job-workspaces")
     val codexExecutable = environment.config.propertyOrNull("jobs.codexExecutable")?.getString() ?: "codex"
